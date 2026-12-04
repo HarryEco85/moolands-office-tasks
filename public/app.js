@@ -1,0 +1,271 @@
+import { login, logout, getUser, handleAuthCallback, acceptInvite, requestPasswordRecovery, updateUser } from './identity.js';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
+const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
+let tasks = [], people = [], alerts = [], me = null, filter = 'all', urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
+
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
+const ago = t => { if (!t) return ''; const s = (Date.now() - t) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) };
+const dueTxt = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) };
+const colorOf = n => (people.find(p => p.name === n) || {}).color || '#9a948b';
+const note = t => { $('note').hidden = !t; $('note').textContent = t || '' };
+const getSeen = () => { try { return +localStorage.getItem('mt-seen') || 0 } catch (e) { return 0 } };
+const setSeen = v => { try { localStorage.setItem('mt-seen', String(v)) } catch (e) { } };
+const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progress' : 'open';
+
+/* ---------- API ---------- */
+async function api(path, opts = {}) {
+  const r = await fetch('/api/' + path, { method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : {}, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin' });
+  let d = {}; try { d = await r.json() } catch (e) { }
+  if (r.status === 401) { showAuth('login'); throw new Error('signed-out') }
+  if (!r.ok) throw new Error(d.error || 'Something went wrong. Try again.');
+  return d;
+}
+function apply(d) {
+  const j = JSON.stringify([d.tasks, d.people, d.alerts]);
+  me = d.me; loaded = true;
+  if (j === lastJson) return; lastJson = j;
+  tasks = d.tasks || []; people = d.people || []; alerts = d.alerts || [];
+  render();
+}
+async function refresh() { try { apply(await api('state')); note('') } catch (e) { if (e.message !== 'signed-out') note("Can't reach the board right now — retrying.") } }
+async function op(body) { try { apply(await api('op', { method: 'POST', body })); note('') } catch (e) { if (e.message !== 'signed-out') note(e.message) } }
+function startPolling() { clearInterval(pollT); pollT = setInterval(() => { if (!document.hidden) refresh() }, 8000) }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me) refresh() });
+
+/* ---------- auth screens ---------- */
+let authMode = 'login', authToken = null;
+function showAuth(mode, token) {
+  authMode = mode; authToken = token || null; clearInterval(pollT); me = null;
+  $('app').hidden = true; $('auth').hidden = false; $('aErr').textContent = ''; $('aErr').className = 'err';
+  const M = {
+    login: ['Sign in', 'Office tasks for the Moolands team.', 'Sign in', 'Password'],
+    setup: ['First-time setup', 'Create the admin login. You can add staff once you\'re in.', 'Create admin login', 'Choose a password'],
+    invite: ['Welcome', 'Choose a password to finish setting up your login.', 'Set password', 'Choose a password'],
+    recovery: ['Reset password', 'Choose a new password.', 'Save new password', 'New password'],
+    forgot: ['Forgot password', 'Enter your email and we\'ll send you a reset link.', 'Send reset link', 'Password'],
+  }[mode];
+  $('aT').textContent = M[0]; $('aP').textContent = M[1]; $('aGo').textContent = M[2]; $('aPassL').textContent = M[3];
+  $('fName').hidden = mode !== 'setup';
+  $('fEmail').hidden = mode === 'invite' || mode === 'recovery';
+  $('aEmail').readOnly = mode === 'setup';
+  $('fPass').hidden = mode === 'forgot';
+  $('fPass2').hidden = !['setup', 'invite', 'recovery'].includes(mode);
+  $('aPass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  $('aForgot').hidden = mode !== 'login' && mode !== 'forgot';
+  $('aForgot').textContent = mode === 'forgot' ? 'Back to sign in' : 'Forgot password?';
+  $('aPass').value = ''; $('aPass2').value = '';
+}
+$('aForgot').onclick = () => showAuth(authMode === 'forgot' ? 'login' : 'forgot');
+$('authForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const err = t => { $('aErr').className = 'err'; $('aErr').textContent = t };
+  const email = $('aEmail').value.trim(), pass = $('aPass').value, pass2 = $('aPass2').value;
+  if (!$('fEmail').hidden && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err('Enter your email address.');
+  if (!$('fPass').hidden && !pass) return err('Enter your password.');
+  if (!$('fPass2').hidden) { if (pass.length < 8) return err('Use at least 8 characters.'); if (pass !== pass2) return err("Passwords don't match."); }
+  if (authMode === 'setup' && !$('aName').value.trim()) return err('Enter your name.');
+  $('aGo').disabled = true;
+  try {
+    if (authMode === 'login') await login(email, pass);
+    else if (authMode === 'setup') { await api('setup', { method: 'POST', body: { password: pass, name: $('aName').value.trim() } }); await login(email, pass); }
+    else if (authMode === 'invite') await acceptInvite(authToken, pass);
+    else if (authMode === 'recovery') await updateUser({ password: pass });
+    else if (authMode === 'forgot') { await requestPasswordRecovery(email); $('aErr').className = 'ok'; $('aErr').textContent = 'If that email has a login, a reset link is on its way.'; return }
+    history.replaceState(null, '', location.pathname);
+    await enterApp();
+  } catch (x) {
+    const m = String(x && x.message || x);
+    err(/invalid|credentials|password|grant/i.test(m) && authMode === 'login' ? 'Wrong email or password.' : /identity/i.test(m) ? 'Logins aren\'t switched on yet — Netlify Identity needs enabling.' : m || 'That didn\'t work. Try again.');
+  } finally { $('aGo').disabled = false }
+});
+async function enterApp() {
+  $('auth').hidden = true; $('app').hidden = false; lastJson = '';
+  await refresh(); if (!me) return;
+  $('bellBtn').hidden = !me.admin; $('acctBtn').textContent = me.name || 'Account';
+  $('adminSec').hidden = !me.admin;
+  $('acctWho').innerHTML = `${esc(me.name)}<small>${esc(me.email)}${me.admin ? ' · admin' : ''}</small>`;
+  startPolling();
+}
+
+/* ---------- render ---------- */
+function render() {
+  const todo = tasks.filter(t => st(t) === 'open'), prog = tasks.filter(t => st(t) === 'progress'), done = tasks.filter(t => st(t) === 'done'), active = [...todo, ...prog];
+  const td = today();
+  $('sOpen').textContent = loaded ? todo.length : '–';
+  $('sProg').textContent = loaded ? prog.length : '–';
+  $('sUrg').textContent = loaded ? active.filter(t => t.urgent).length : '–';
+  $('sToday').textContent = loaded ? done.filter(t => t.doneAt && new Date(t.doneAt).toDateString() === new Date().toDateString()).length : '–';
+  const sel = $('tWho'), cur = sel.value;
+  sel.innerHTML = '<option value="">Unassigned</option>' + people.map(p => `<option>${esc(p.name)}</option>`).join('');
+  sel.value = people.some(p => p.name === cur) ? cur : (filter !== 'all' && filter !== '' ? filter : '');
+  fillPick();
+  const cnt = n => active.filter(t => (t.assignee || '') === n).length;
+  $('flags').innerHTML = `<button class="chip" data-f="all" aria-pressed="${filter === 'all'}">Everyone <small>${active.length}</small></button>` +
+    people.map(p => `<button class="chip" data-f="${esc(p.name)}" aria-pressed="${filter === p.name}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)} <small>${cnt(p.name)}</small></button>`).join('') +
+    (active.some(t => !t.assignee) ? `<button class="chip" data-f="" aria-pressed="${filter === ''}">Unassigned <small>${cnt('')}</small></button>` : '') +
+    `<button class="chip team" id="teamBtn">Edit team</button>`;
+  const f = t => filter === 'all' || (t.assignee || '') === filter;
+  const srt = (a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || ((a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0);
+  const o = todo.filter(f).sort(srt), p = prog.filter(f).sort(srt), d = done.filter(f).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  $('cOpen').textContent = o.length; $('cProg').textContent = p.length; $('cDone').textContent = d.length;
+  const opts = a => '<option value="">Unassigned</option>' + people.map(q => `<option${q.name === a ? ' selected' : ''}>${esc(q.name)}</option>`).join('');
+  const whoTag = a => a ? `<span class="who"><span class="dot" style="background:${esc(colorOf(a))}"></span>${esc(a)}</span>` : '<span>Unassigned</span>';
+  const notes = t => {
+    const l = (Array.isArray(t.notes) ? t.notes : []).map(n => `<li>${esc(n.text)}<small>${esc(n.name)} · ${esc(ago(n.at))}</small></li>`);
+    if (st(t) === 'done' && t.doneNote) l.push(`<li class="cn">${esc(t.doneNote)}<small>Completion note · ${esc(t.doneName || '')}</small></li>`);
+    return l.length ? `<ul class="notes">${l.join('')}</ul>` : ''
+  };
+  const row = t => {
+    const s = st(t), dn = s === 'done';
+    const meta = dn ? `${whoTag(t.assignee)}<span class="cb">✓ Completed by ${esc(t.doneName || '')}</span><span>${esc(ago(t.doneAt))}</span>`
+      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${t.due < td ? 'Overdue · ' : 'Due '}${esc(dueTxt(t.due))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
+    const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button><button class="x" data-a="del" aria-label="Delete">✕</button>`
+      : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button><button class="x" data-a="del" aria-label="Delete">✕</button>`;
+    return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}" data-id="${esc(t.id)}" draggable="true">
+    <button class="tick" data-a="${dn ? 'reopen' : 'done'}" aria-label="${dn ? 'Reopen' : 'Mark complete'}"></button>
+    <div><div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
+  };
+  const L = '<div class="empty">Loading…</div>';
+  $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : '<div class="empty">Nothing to do here. Nice.</div>';
+  $('progList').innerHTML = !loaded ? L : p.length ? p.map(row).join('') : '<div class="empty">Drag a task here, or tap Start.</div>';
+  const dl = showAllDone ? d : d.slice(0, 15);
+  $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > 15 ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : '<div class="empty">Completed tasks land here.</div>';
+  const seen = getSeen(), mine = a => me && a.by === me.id, unread = alerts.filter(a => a.at > seen && !mine(a)).length;
+  $('bellN').hidden = !unread; $('bellN').textContent = unread;
+  const verb = { added: 'added', done: 'completed', reopened: 'reopened', deleted: 'deleted', started: 'started', note: 'added a note to' };
+  $('alertList').innerHTML = alerts.length ? alerts.map(a => `<div class="al${a.at > seen && !mine(a) ? ' new' : ''}">${esc(a.name || 'Someone')} ${esc(verb[a.type] || a.type)} “${esc(a.title)}”${a.assignee ? ` <span class="dot" style="display:inline-block;background:${esc(colorOf(a.assignee))}"></span> ${esc(a.assignee)}` : ''}${a.note ? `<small>“${esc(String(a.note).slice(0, 160))}”</small>` : ''}<small>${esc(ago(a.at))}</small></div>`).join('') : '<div class="empty">No alerts yet.</div>';
+  $('teamList').innerHTML = people.length ? people.map((q, i) => `<div class="pp" data-i="${i}"><input type="color" value="${esc(q.color)}" aria-label="Flag colour for ${esc(q.name)}"><span>${esc(q.name)}</span><button class="x" data-rm="${i}">Remove</button></div>`).join('') : '<div class="empty">Add the office team so tasks can be flagged to them.</div>';
+}
+
+/* ---------- complete / note dialog ---------- */
+let mdMode = null, mdTask = null, dragId = null;
+function fillPick() { const v = $('mdName').value.trim().toLowerCase(); $('mdPick').innerHTML = people.map(p => `<button type="button" data-pick="${esc(p.name)}" aria-pressed="${p.name.toLowerCase() === v}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}</button>`).join('') }
+$('mdPick').addEventListener('click', e => { const b = e.target.closest('[data-pick]'); if (!b) return; $('mdName').value = b.dataset.pick; $('mdErr').textContent = ''; fillPick(); $('mdNote').focus() });
+function openModal(mode, t) {
+  mdMode = mode; mdTask = t; const c = mode === 'done';
+  $('mdT').textContent = c ? 'Complete task' : 'Add a note'; $('mdTask').textContent = t.title;
+  $('mdNameL').textContent = c ? 'Completed by' : 'Your name'; $('mdNoteL').textContent = c ? 'Completion note (optional)' : 'Note';
+  $('mdNote').placeholder = c ? 'Anything worth knowing — what was done, PO number, etc.' : 'Where you got to and why you stopped';
+  $('mdGo').textContent = c ? 'Mark complete' : 'Save note';
+  const mine = me ? (people.find(p => p.name.toLowerCase() === (me.name || '').toLowerCase()) || {}).name || me.name : '';
+  $('mdName').value = mine || ''; fillPick(); $('mdNote').value = ''; $('mdErr').textContent = '';
+  $('ov').hidden = false; setTimeout(() => $('mdNote').focus(), 30)
+}
+const closeModal = () => { $('ov').hidden = true; mdMode = mdTask = null };
+$('mdCancel').onclick = closeModal;
+$('ov').addEventListener('click', e => { if (e.target === $('ov')) closeModal() });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('ov').hidden) closeModal() });
+$('mdName').addEventListener('input', () => { $('mdErr').textContent = ''; fillPick() });
+$('mdNote').addEventListener('input', () => $('mdErr').textContent = '');
+$('md').addEventListener('submit', e => {
+  e.preventDefault(); const name = $('mdName').value.trim(), text = $('mdNote').value.trim(), t = mdTask, mode = mdMode; if (!t) return;
+  if (!name) { $('mdErr').textContent = 'Enter who ' + (mode === 'done' ? 'completed it' : 'is adding the note') + '.'; return $('mdName').focus() }
+  if (mode === 'note' && !text) { $('mdErr').textContent = 'Write the note first.'; return $('mdNote').focus() }
+  closeModal();
+  if (mode === 'done') op({ op: 'complete', id: t.id, name, note: text }); else op({ op: 'note', id: t.id, name, text });
+});
+
+function moveTo(t, col) {
+  const s = st(t); if (s === col) return;
+  if (col === 'done') return openModal('done', t);
+  op({ op: 'move', id: t.id, to: col });
+}
+
+/* ---------- board events ---------- */
+$('tUrg').onclick = () => { urgent = !urgent; $('tUrg').setAttribute('aria-pressed', urgent) };
+$('addForm').addEventListener('submit', e => {
+  e.preventDefault(); const title = $('tTitle').value.trim(); if (!title) return $('tTitle').focus();
+  const body = { op: 'add', title, assignee: $('tWho').value, due: $('tDue').value || '', urgent, repeat: $('tRep').value };
+  $('tTitle').value = ''; $('tDue').value = ''; $('tRep').value = ''; urgent = false; $('tUrg').setAttribute('aria-pressed', 'false');
+  op(body);
+});
+const savePeople = list => op({ op: 'people', people: list });
+document.addEventListener('click', e => {
+  const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; render(); return }
+  if (e.target.closest('#teamBtn')) { $('teamDrawer').classList.add('on'); return }
+  if (e.target.closest('#acctBtn')) { $('acctDrawer').classList.add('on'); if (me && me.admin) loadUsers(); return }
+  if (e.target.closest('#bellBtn')) { $('alertDrawer').classList.add('on'); render(); setTimeout(() => { setSeen(Date.now()) }, 50); return }
+  if (e.target.closest('[data-close]')) { e.target.closest('.drawer').classList.remove('on'); render(); return }
+  if (e.target.closest('#moreDone')) { showAllDone = !showAllDone; render(); return }
+  const rm = e.target.closest('[data-rm]'); if (rm) { const l = people.slice(); l.splice(+rm.dataset.rm, 1); savePeople(l); return }
+  const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT' || !b.closest('.row')) return;
+  const id = b.closest('.row').dataset.id, t = tasks.find(x => x.id === id); if (!t) return; const a = b.dataset.a;
+  if (a === 'done') openModal('done', t);
+  if (a === 'note') openModal('note', t);
+  if (a === 'start') moveTo(t, 'progress');
+  if (a === 'back' || a === 'reopen') moveTo(t, 'open');
+  if (a === 'flag') op({ op: 'update', id, urgent: !t.urgent });
+  if (a === 'del') {
+    if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Delete?'; setTimeout(() => { b.classList.remove('sure'); b.textContent = '✕' }, 3000); return }
+    op({ op: 'delete', id })
+  }
+});
+document.addEventListener('change', e => {
+  const s = e.target.closest('select[data-a=who]'); if (s) { op({ op: 'update', id: s.closest('.row').dataset.id, assignee: s.value }); return }
+  const c = e.target.closest('.pp input[type=color]'); if (c) { const l = people.map(p => ({ ...p })); l[+c.closest('.pp').dataset.i].color = c.value; savePeople(l) }
+});
+$('addPerson').addEventListener('submit', e => {
+  e.preventDefault(); const n = $('pName').value.trim(); if (!n || people.some(p => p.name.toLowerCase() === n.toLowerCase())) return;
+  $('pName').value = ''; savePeople([...people.map(p => ({ ...p })), { name: n, color: PAL[people.length % PAL.length] }])
+});
+document.addEventListener('dragstart', e => { const r = e.target.closest && e.target.closest('.row[data-id]'); if (!r) return; dragId = r.dataset.id; r.classList.add('dragging'); try { e.dataTransfer.setData('text/plain', dragId); e.dataTransfer.effectAllowed = 'move' } catch (_) { } });
+document.addEventListener('dragend', () => { dragId = null; document.querySelectorAll('.dragging,.over').forEach(x => x.classList.remove('dragging', 'over')) });
+document.addEventListener('dragover', e => { const c = e.target.closest && e.target.closest('.col[data-col]'); if (!c || !dragId) return; e.preventDefault(); document.querySelectorAll('.col.over').forEach(x => x !== c && x.classList.remove('over')); c.classList.add('over') });
+document.addEventListener('drop', e => { const c = e.target.closest && e.target.closest('.col[data-col]'); if (!c || !dragId) return; e.preventDefault(); c.classList.remove('over'); const t = tasks.find(x => x.id === dragId); dragId = null; if (t) moveTo(t, c.dataset.col) });
+
+/* ---------- account + staff logins ---------- */
+const msg = (id, t, good) => { $(id).textContent = t || ''; $(id).className = 'msg ' + (good ? 'good' : 'bad') };
+$('pwForm').addEventListener('submit', async e => {
+  e.preventDefault(); const p = $('pwNew').value; if (p.length < 8) return msg('pwMsg', 'Use at least 8 characters.');
+  try { await updateUser({ password: p }); $('pwNew').value = ''; msg('pwMsg', 'Password updated.', true) } catch (x) { msg('pwMsg', 'Couldn\'t update it. Sign out and back in, then try again.') }
+});
+$('signOut').onclick = async () => { try { await logout() } catch (e) { } $('acctDrawer').classList.remove('on'); showAuth('login') };
+async function loadUsers() {
+  try {
+    const d = await api('users');
+    $('userList').innerHTML = d.users.length ? d.users.map(u => `<div class="us" data-uid="${esc(u.id)}"><div><b>${esc(u.name)}${u.admin ? ' · admin' : ''}</b><small>${esc(u.email)}</small></div>${u.admin ? '' : `<button class="mv" data-ureset>Reset password</button><button class="x" data-udel>Remove</button>`}</div>`).join('') : '<div class="empty">No logins yet.</div>';
+  } catch (x) { $('userList').innerHTML = `<div class="empty">${esc(x.message)}</div>` }
+}
+const genPw = () => { const w = ['Green', 'Drain', 'Valve', 'Pipe', 'Moo', 'Flow', 'Kent', 'Medway']; const a = new Uint32Array(3); crypto.getRandomValues(a); return w[a[0] % 8] + w[a[1] % 8] + (1000 + a[2] % 9000) };
+$('uGen').onclick = () => { $('uPass').value = genPw() };
+$('addUser').addEventListener('submit', async e => {
+  e.preventDefault(); const name = $('uName').value.trim(), email = $('uEmail').value.trim(), password = $('uPass').value.trim();
+  try {
+    await api('users', { method: 'POST', body: { name, email, password } });
+    msg('uMsg', `Login created. Give ${name}: ${email} / ${password} — they can change the password under Account.`, true);
+    $('uName').value = ''; $('uEmail').value = ''; $('uPass').value = ''; loadUsers(); refresh();
+  } catch (x) { msg('uMsg', x.message) }
+});
+$('userList').addEventListener('click', async e => {
+  const row = e.target.closest('[data-uid]'); if (!row) return; const id = row.dataset.uid, nm = row.querySelector('b').textContent;
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.hasAttribute('data-udel')) {
+    if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Sure?'; setTimeout(() => { b.classList.remove('sure'); b.textContent = 'Remove' }, 3000); return }
+    try { await api('users/' + id, { method: 'DELETE' }); loadUsers() } catch (x) { msg('uMsg', x.message) }
+  }
+  if (b.hasAttribute('data-ureset')) {
+    const p = genPw();
+    try { await api('users/' + id + '/password', { method: 'POST', body: { password: p } }); msg('uMsg', `New temporary password for ${nm}: ${p}`, true) } catch (x) { msg('uMsg', x.message) }
+  }
+});
+
+/* ---------- start ---------- */
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
+  try {
+    const cb = await handleAuthCallback();
+    if (cb && cb.type === 'invite' && cb.token) return showAuth('invite', cb.token);
+    if (cb && cb.type === 'recovery') return showAuth('recovery');
+  } catch (e) { }
+  let u = null; try { u = await getUser() } catch (e) { }
+  if (u) return enterApp();
+  try {
+    const s = await (await fetch('/api/setup-status')).json();
+    if (s.needsSetup) { $('aEmail').value = s.adminEmail || ''; return showAuth('setup') }
+    if (s.code === 'no-identity' || s.error) { showAuth('login'); $('aErr').textContent = s.error || ''; return }
+  } catch (e) { }
+  showAuth('login');
+})();
