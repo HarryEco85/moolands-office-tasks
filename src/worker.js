@@ -1,0 +1,253 @@
+import { DurableObject } from "cloudflare:workers";
+
+const PAL = ["#2f5bd3", "#e0569b", "#0f7b6c", "#b7791f", "#8e3b8e", "#3d8b37", "#c8371e", "#4a5568"];
+const REP = ["daily", "weekdays", "weekly", "fortnightly", "monthly"];
+const SESSION_DAYS = 30;
+const PBKDF2_ITER = 10000; // kept low to fit the Workers free-plan CPU limit; logins are rate-limited below
+
+const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...h } });
+const str = (v, max = 500) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const randToken = (n = 32) => b64(crypto.getRandomValues(new Uint8Array(n))).replace(/[+/=]/g, (c) => ({ "+": "-", "/": "_", "=": "" }[c]));
+
+async function hashPw(password, saltB64) {
+  const salt = saltB64 ? Uint8Array.from(atob(saltB64), (c) => c.charCodeAt(0)) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITER }, key, 256);
+  return { salt: b64(salt), hash: b64(bits) };
+}
+function safeEq(a, b) { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; }
+
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+const fmt = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+function nextDue(due, rep) {
+  const td = today();
+  const [y, m, dd] = (due || td).split("-").map(Number);
+  let d = new Date(y, m - 1, dd);
+  const day0 = dd;
+  const step = () => {
+    if (rep === "daily") d.setDate(d.getDate() + 1);
+    else if (rep === "weekdays") { do d.setDate(d.getDate() + 1); while (d.getDay() === 0 || d.getDay() === 6); }
+    else if (rep === "weekly") d.setDate(d.getDate() + 7);
+    else if (rep === "fortnightly") d.setDate(d.getDate() + 14);
+    else { const n = new Date(d.getFullYear(), d.getMonth() + 1, 1); n.setDate(Math.min(day0, new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate())); d = n; }
+  };
+  step(); let g = 0; while (fmt(d) <= td && g++ < 1000) step();
+  return fmt(d);
+}
+
+export class Board extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.env = env;
+    ctx.blockConcurrencyWhile(async () => {
+      this.sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, salt TEXT, hash TEXT, admin INTEGER, created INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid TEXT, exp INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS fails (email TEXT PRIMARY KEY, n INTEGER, until INTEGER)");
+    });
+  }
+
+  board() {
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'board'").toArray()[0];
+    const b = r ? JSON.parse(r.v) : {};
+    b.tasks ||= {}; b.people ||= []; b.alerts ||= [];
+    return b;
+  }
+  save(b) { b.alerts = b.alerts.slice(-300); this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('board', ?)", JSON.stringify(b)); }
+  digestKey() {
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'digestKey'").toArray()[0];
+    if (r) return r.v;
+    const k = randToken(18);
+    this.sql.exec("INSERT INTO kv (k, v) VALUES ('digestKey', ?)", k);
+    return k;
+  }
+  users() { return this.sql.exec("SELECT id, email, name, admin, created FROM users ORDER BY created").toArray(); }
+  userOut(u) { return { id: u.id, email: u.email, name: u.name, admin: !!u.admin, createdAt: u.created }; }
+
+  getMe(req) {
+    const m = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)mt_session=([^;]+)/);
+    if (!m) return null;
+    const now = Date.now();
+    const s = this.sql.exec("SELECT uid, exp FROM sessions WHERE token = ?", m[1]).toArray()[0];
+    if (!s || s.exp < now) return null;
+    return this.sql.exec("SELECT id, email, name, admin, created FROM users WHERE id = ?", s.uid).toArray()[0] || null;
+  }
+  newSession(userId) {
+    const token = randToken();
+    this.sql.exec("DELETE FROM sessions WHERE exp < ?", Date.now());
+    this.sql.exec("INSERT INTO sessions (token, uid, exp) VALUES (?, ?, ?)", token, userId, Date.now() + SESSION_DAYS * 864e5);
+    return `mt_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
+  }
+  stateFor(me) {
+    const b = this.board();
+    return { tasks: Object.values(b.tasks), people: b.people, alerts: me.admin ? b.alerts.slice(-80).reverse() : [], me: this.userOut(me) };
+  }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^\/api\/?/, "");
+    const method = req.method;
+    const body = method === "POST" ? await req.json().catch(() => ({})) : {};
+    const ADMIN_EMAIL = (this.env.ADMIN_EMAIL || "").toLowerCase();
+
+    try {
+      // ---------- public ----------
+      if (path === "setup-status" && method === "GET") return json({ needsSetup: this.users().length === 0, adminEmail: ADMIN_EMAIL });
+
+      if (path === "setup" && method === "POST") {
+        if (this.users().length) return json({ error: "Setup has already been done." }, 403);
+        const pw = typeof body.password === "string" ? body.password : "";
+        if (pw.length < 8) return json({ error: "Use at least 8 characters." }, 400);
+        const name = str(body.name, 40) || "Harry";
+        const { salt, hash } = await hashPw(pw);
+        const id = uid();
+        this.sql.exec("INSERT INTO users (id, email, name, salt, hash, admin, created) VALUES (?, ?, ?, ?, ?, 1, ?)", id, ADMIN_EMAIL, name, salt, hash, Date.now());
+        const b = this.board();
+        if (!b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.unshift({ name, color: PAL[0] }); this.save(b); }
+        return json({ ok: true }, 200, { "Set-Cookie": this.newSession(id) });
+      }
+
+      if (path === "login" && method === "POST") {
+        const email = str(body.email, 120).toLowerCase(), pw = typeof body.password === "string" ? body.password : "";
+        const now = Date.now();
+        const f = this.sql.exec("SELECT n, until FROM fails WHERE email = ?", email).toArray()[0];
+        if (f && f.until > now) return json({ error: "Too many wrong attempts. Try again in 10 minutes." }, 429);
+        const u = this.sql.exec("SELECT * FROM users WHERE email = ?", email).toArray()[0];
+        const ok = u && safeEq((await hashPw(pw, u.salt)).hash, u.hash);
+        if (!ok) {
+          const n = (f ? f.n : 0) + 1;
+          this.sql.exec("INSERT OR REPLACE INTO fails (email, n, until) VALUES (?, ?, ?)", email, n >= 5 ? 0 : n, n >= 5 ? now + 600_000 : 0);
+          return json({ error: "Wrong email or password." }, 401);
+        }
+        this.sql.exec("DELETE FROM fails WHERE email = ?", email);
+        return json({ ok: true }, 200, { "Set-Cookie": this.newSession(u.id) });
+      }
+
+      if (path === "logout" && method === "POST") {
+        const m = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)mt_session=([^;]+)/);
+        if (m) this.sql.exec("DELETE FROM sessions WHERE token = ?", m[1]);
+        return json({ ok: true }, 200, { "Set-Cookie": "mt_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
+      }
+
+      if (path === "digest" && method === "GET") {
+        const given = url.searchParams.get("key") || "";
+        if (!this.users().length || !safeEq(given, this.digestKey())) return json({ error: "Forbidden" }, 403);
+        const since = Number(url.searchParams.get("since") || Date.now() - 3600_000);
+        const done = this.board().alerts.filter((a) => a.type === "done" && a.at > since)
+          .map((a) => ({ title: a.title, completedBy: a.name, assignedTo: a.assignee, note: a.note || "", at: new Date(a.at).toISOString() }));
+        return json({ since: new Date(since).toISOString(), now: new Date().toISOString(), count: done.length, completed: done });
+      }
+
+      // ---------- signed in ----------
+      const me = this.getMe(req);
+      if (!me) return json({ error: "Not signed in" }, 401);
+
+      if (path === "state" && method === "GET") return json(this.stateFor(me));
+      if (path === "digest-key" && method === "GET") return me.admin ? json({ key: this.digestKey() }) : json({ error: "Admin only" }, 403);
+
+      if (path === "password" && method === "POST") {
+        const pw = typeof body.password === "string" ? body.password : "";
+        if (pw.length < 8) return json({ error: "Use at least 8 characters." }, 400);
+        const { salt, hash } = await hashPw(pw);
+        this.sql.exec("UPDATE users SET salt = ?, hash = ? WHERE id = ?", salt, hash, me.id);
+        return json({ ok: true });
+      }
+
+      if (path === "op" && method === "POST") {
+        const B = this.board(), now = Date.now(), op = body.op;
+        const alert = (type, t, extra = {}) => B.alerts.push({ type, title: t.title, assignee: t.assignee || "", by: me.id, name: me.name, at: now, ...extra });
+        const t = body.id ? B.tasks[body.id] : undefined;
+        if (op === "add") {
+          const title = str(body.title, 200); if (!title) return json({ error: "Task needs a title." }, 400);
+          const n = { id: uid(), title, assignee: str(body.assignee, 40), due: /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "", urgent: !!body.urgent, repeat: REP.includes(body.repeat) ? body.repeat : "", status: "open", notes: [], createdAt: now, createdBy: me.name };
+          B.tasks[n.id] = n; alert("added", n);
+        } else if (op === "people") {
+          if (!Array.isArray(body.people)) return json({ error: "Bad list." }, 400);
+          B.people = body.people.slice(0, 40).map((p, i) => ({ name: str(p?.name, 40), color: /^#[0-9a-f]{6}$/i.test(p?.color) ? p.color : PAL[i % PAL.length] })).filter((p) => p.name);
+        } else {
+          if (!t) return json({ error: "That task no longer exists." }, 400);
+          if (op === "update") {
+            if ("assignee" in body) t.assignee = str(body.assignee, 40);
+            if ("urgent" in body) t.urgent = !!body.urgent;
+            if ("repeat" in body) t.repeat = REP.includes(body.repeat) ? body.repeat : "";
+            if ("due" in body) t.due = /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "";
+          } else if (op === "move") {
+            if (body.to === "progress") { t.status = "progress"; t.startedAt = now; t.startedBy = me.name; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); alert("started", t); }
+            else if (body.to === "open") { const was = t.status; t.status = "open"; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); if (was === "done") alert("reopened", t); }
+          } else if (op === "complete") {
+            const name = str(body.name, 40) || me.name, note = str(body.note, 1000);
+            t.status = "done"; t.doneAt = now; t.doneName = name; t.doneNote = note; t.doneBy = me.name;
+            alert("done", t, { name, note });
+            if (REP.includes(t.repeat)) {
+              const n = { id: uid(), title: t.title, assignee: t.assignee || "", due: nextDue(t.due, t.repeat), urgent: !!t.urgent, repeat: t.repeat, status: "open", notes: [], createdAt: now, createdBy: t.createdBy || "" };
+              B.tasks[n.id] = n;
+            }
+          } else if (op === "note") {
+            const text = str(body.text, 1000); if (!text) return json({ error: "Write the note first." }, 400);
+            const name = str(body.name, 40) || me.name;
+            t.notes = [...(Array.isArray(t.notes) ? t.notes : []), { name, text, at: now }].slice(-50);
+            alert("note", t, { name, note: text });
+          } else if (op === "delete") { delete B.tasks[t.id]; alert("deleted", t); }
+          else return json({ error: "Unknown action." }, 400);
+        }
+        this.save(B);
+        return json(this.stateFor(me));
+      }
+
+      // ---------- admin: staff logins ----------
+      if (path.startsWith("users")) {
+        if (!me.admin) return json({ error: "Only Harry can manage logins." }, 403);
+        const parts = path.split("/"), id = parts[1];
+        if (method === "GET" && !id) return json({ users: this.users().map((u) => this.userOut(u)) });
+        if (method === "POST" && !id) {
+          const email = str(body.email, 120).toLowerCase(), name = str(body.name, 40), pw = typeof body.password === "string" ? body.password : "";
+          if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: "Enter a valid email." }, 400);
+          if (!name) return json({ error: "Enter their name." }, 400);
+          if (pw.length < 8) return json({ error: "Temporary password must be at least 8 characters." }, 400);
+          if (this.sql.exec("SELECT 1 FROM users WHERE email = ?", email).toArray().length) return json({ error: "That email already has a login." }, 400);
+          const { salt, hash } = await hashPw(pw);
+          const nid = uid();
+          this.sql.exec("INSERT INTO users (id, email, name, salt, hash, admin, created) VALUES (?, ?, ?, ?, ?, 0, ?)", nid, email, name, salt, hash, Date.now());
+          const b = this.board();
+          if (!b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.push({ name, color: PAL[b.people.length % PAL.length] }); this.save(b); }
+          return json({ ok: true });
+        }
+        if (method === "POST" && id && parts[2] === "password") {
+          const pw = typeof body.password === "string" ? body.password : "";
+          if (pw.length < 8) return json({ error: "Password must be at least 8 characters." }, 400);
+          const { salt, hash } = await hashPw(pw);
+          this.sql.exec("UPDATE users SET salt = ?, hash = ? WHERE id = ?", salt, hash, id);
+          this.sql.exec("DELETE FROM sessions WHERE uid = ?", id);
+          return json({ ok: true });
+        }
+        if (method === "DELETE" && id) {
+          if (id === me.id) return json({ error: "You can't remove your own login." }, 400);
+          this.sql.exec("DELETE FROM users WHERE id = ?", id);
+          this.sql.exec("DELETE FROM sessions WHERE uid = ?", id);
+          return json({ ok: true });
+        }
+      }
+      return json({ error: "Not found" }, 404);
+    } catch (e) {
+      console.error(e);
+      return json({ error: "Something went wrong. Try again." }, 500);
+    }
+  }
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname.startsWith("/api/")) {
+      if (req.method === "POST") {
+        const origin = req.headers.get("Origin");
+        if (origin && new URL(origin).host !== url.host) return json({ error: "Bad origin" }, 403);
+      }
+      return env.BOARD.get(env.BOARD.idFromName("main")).fetch(req);
+    }
+    return env.ASSETS.fetch(req);
+  },
+};

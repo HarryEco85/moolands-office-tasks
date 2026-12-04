@@ -201,7 +201,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
     <form id="pwForm" class="stackf" novalidate><h4>Change password</h4>
       <input id="pwNew" type="password" placeholder="New password (8+ characters)" autocomplete="new-password">
       <button class="go">Update password</button><div class="msg" id="pwMsg"></div></form>
-    <section id="adminSec" hidden><h4>Staff logins</h4><div id="userList"><div class="empty">Loading…</div></div>
+    <section id="adminSec" hidden><h4>Phone notifications key</h4><p class="msg" style="color:var(--mut)">Give this to Claude to set up completed-task alerts.</p><div class="pwrow"><code id="dKey" style="flex:1;overflow-wrap:anywhere;padding:10px;background:var(--soft);border-radius:8px"></code><button type="button" class="ghost" id="dCopy">Copy</button></div><h4>Staff logins</h4><div id="userList"><div class="empty">Loading…</div></div>
       <form id="addUser" class="stackf" novalidate><h4>Add a login</h4>
         <input id="uName" placeholder="Name, e.g. Katie" maxlength="40">
         <input id="uEmail" type="email" placeholder="Email" inputmode="email">

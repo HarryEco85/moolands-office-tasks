@@ -1,5 +1,3 @@
-import { login, logout, getUser, handleAuthCallback, acceptInvite, requestPasswordRecovery, updateUser } from './identity.js';
-
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
@@ -19,7 +17,7 @@ const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progre
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, { method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : {}, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin' });
   let d = {}; try { d = await r.json() } catch (e) { }
-  if (r.status === 401) { showAuth('login'); throw new Error('signed-out') }
+  if (r.status === 401 && !opts.noRedirect) { showAuth('login'); throw new Error('signed-out') }
   if (!r.ok) throw new Error(d.error || 'Something went wrong. Try again.');
   return d;
 }
@@ -43,19 +41,16 @@ function showAuth(mode, token) {
   const M = {
     login: ['Sign in', 'Office tasks for the Moolands team.', 'Sign in', 'Password'],
     setup: ['First-time setup', 'Create the admin login. You can add staff once you\'re in.', 'Create admin login', 'Choose a password'],
-    invite: ['Welcome', 'Choose a password to finish setting up your login.', 'Set password', 'Choose a password'],
-    recovery: ['Reset password', 'Choose a new password.', 'Save new password', 'New password'],
-    forgot: ['Forgot password', 'Enter your email and we\'ll send you a reset link.', 'Send reset link', 'Password'],
+    forgot: ['Forgot password', 'Ask Harry to reset it — he can set you a new temporary password from his Account page.', 'Back to sign in', 'Password'],
   }[mode];
   $('aT').textContent = M[0]; $('aP').textContent = M[1]; $('aGo').textContent = M[2]; $('aPassL').textContent = M[3];
   $('fName').hidden = mode !== 'setup';
-  $('fEmail').hidden = mode === 'invite' || mode === 'recovery';
+  $('fEmail').hidden = mode === 'forgot';
   $('aEmail').readOnly = mode === 'setup';
   $('fPass').hidden = mode === 'forgot';
-  $('fPass2').hidden = !['setup', 'invite', 'recovery'].includes(mode);
+  $('fPass2').hidden = mode !== 'setup';
   $('aPass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
-  $('aForgot').hidden = mode !== 'login' && mode !== 'forgot';
-  $('aForgot').textContent = mode === 'forgot' ? 'Back to sign in' : 'Forgot password?';
+  $('aForgot').hidden = mode !== 'login';
   $('aPass').value = ''; $('aPass2').value = '';
 }
 $('aForgot').onclick = () => showAuth(authMode === 'forgot' ? 'login' : 'forgot');
@@ -69,16 +64,12 @@ $('authForm').addEventListener('submit', async e => {
   if (authMode === 'setup' && !$('aName').value.trim()) return err('Enter your name.');
   $('aGo').disabled = true;
   try {
-    if (authMode === 'login') await login(email, pass);
-    else if (authMode === 'setup') { await api('setup', { method: 'POST', body: { password: pass, name: $('aName').value.trim() } }); await login(email, pass); }
-    else if (authMode === 'invite') await acceptInvite(authToken, pass);
-    else if (authMode === 'recovery') await updateUser({ password: pass });
-    else if (authMode === 'forgot') { await requestPasswordRecovery(email); $('aErr').className = 'ok'; $('aErr').textContent = 'If that email has a login, a reset link is on its way.'; return }
-    history.replaceState(null, '', location.pathname);
+    if (authMode === 'forgot') return showAuth('login');
+    if (authMode === 'login') await api('login', { method: 'POST', body: { email, password: pass }, noRedirect: true });
+    else if (authMode === 'setup') await api('setup', { method: 'POST', body: { password: pass, name: $('aName').value.trim() }, noRedirect: true });
     await enterApp();
   } catch (x) {
-    const m = String(x && x.message || x);
-    err(/invalid|credentials|password|grant/i.test(m) && authMode === 'login' ? 'Wrong email or password.' : /identity/i.test(m) ? 'Logins aren\'t switched on yet — Netlify Identity needs enabling.' : m || 'That didn\'t work. Try again.');
+    err(x.message || 'That didn\'t work. Try again.');
   } finally { $('aGo').disabled = false }
 });
 async function enterApp() {
@@ -87,6 +78,7 @@ async function enterApp() {
   $('bellBtn').hidden = !me.admin; $('acctBtn').textContent = me.name || 'Account';
   $('adminSec').hidden = !me.admin;
   $('acctWho').innerHTML = `${esc(me.name)}<small>${esc(me.email)}${me.admin ? ' · admin' : ''}</small>`;
+  if (me.admin) api('digest-key').then(d => { $('dKey').textContent = d.key }).catch(() => { });
   startPolling();
 }
 
@@ -220,9 +212,10 @@ document.addEventListener('drop', e => { const c = e.target.closest && e.target.
 const msg = (id, t, good) => { $(id).textContent = t || ''; $(id).className = 'msg ' + (good ? 'good' : 'bad') };
 $('pwForm').addEventListener('submit', async e => {
   e.preventDefault(); const p = $('pwNew').value; if (p.length < 8) return msg('pwMsg', 'Use at least 8 characters.');
-  try { await updateUser({ password: p }); $('pwNew').value = ''; msg('pwMsg', 'Password updated.', true) } catch (x) { msg('pwMsg', 'Couldn\'t update it. Sign out and back in, then try again.') }
+  try { await api('password', { method: 'POST', body: { password: p } }); $('pwNew').value = ''; msg('pwMsg', 'Password updated.', true) } catch (x) { msg('pwMsg', x.message) }
 });
-$('signOut').onclick = async () => { try { await logout() } catch (e) { } $('acctDrawer').classList.remove('on'); showAuth('login') };
+$('signOut').onclick = async () => { try { await api('logout', { method: 'POST', noRedirect: true }) } catch (e) { } $('acctDrawer').classList.remove('on'); showAuth('login') };
+$('dCopy').onclick = async () => { try { await navigator.clipboard.writeText($('dKey').textContent); $('dCopy').textContent = 'Copied' } catch (e) { } };
 async function loadUsers() {
   try {
     const d = await api('users');
@@ -255,17 +248,10 @@ $('userList').addEventListener('click', async e => {
 /* ---------- start ---------- */
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
-  try {
-    const cb = await handleAuthCallback();
-    if (cb && cb.type === 'invite' && cb.token) return showAuth('invite', cb.token);
-    if (cb && cb.type === 'recovery') return showAuth('recovery');
-  } catch (e) { }
-  let u = null; try { u = await getUser() } catch (e) { }
-  if (u) return enterApp();
+  try { const d = await api('state', { noRedirect: true }); apply(d); return enterApp() } catch (e) { }
   try {
     const s = await (await fetch('/api/setup-status')).json();
     if (s.needsSetup) { $('aEmail').value = s.adminEmail || ''; return showAuth('setup') }
-    if (s.code === 'no-identity' || s.error) { showAuth('login'); $('aErr').textContent = s.error || ''; return }
   } catch (e) { }
   showAuth('login');
 })();
