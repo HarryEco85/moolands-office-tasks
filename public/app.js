@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
 const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
-let tasks = [], people = [], alerts = [], me = null, filter = 'all', urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
+let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = 'all', urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
 
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
 const ago = t => { if (!t) return ''; const s = (Date.now() - t) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) };
@@ -26,6 +26,7 @@ function apply(d) {
   me = d.me; loaded = true;
   if (j === lastJson) return; lastJson = j;
   tasks = d.tasks || []; people = d.people || []; alerts = d.alerts || [];
+  toastNew();
   render();
 }
 async function refresh() { try { apply(await api('state')); note('') } catch (e) { if (e.message !== 'signed-out') note("Can't reach the board right now — retrying.") } }
@@ -78,7 +79,7 @@ $('authForm').addEventListener('submit', async e => {
 async function enterApp() {
   $('auth').hidden = true; $('app').hidden = false; lastJson = '';
   await refresh(); if (!me) return;
-  $('bellBtn').hidden = !me.admin; $('acctBtn').textContent = me.name || 'Account';
+  $('bellBtn').hidden = false; setupPush(); $('acctBtn').textContent = me.name || 'Account';
   $('adminSec').hidden = !me.admin;
   $('acctWho').innerHTML = `${esc(me.name)}<small>${esc(me.email)}${me.admin ? ' · admin' : ''}</small>`;
   if (me.admin) api('digest-key').then(d => { $('dKey').textContent = d.key }).catch(() => { });
@@ -247,6 +248,54 @@ $('userList').addEventListener('click', async e => {
     try { await api('users/' + id + '/password', { method: 'POST', body: { password: p } }); msg('uMsg', `New temporary password for ${nm}: ${p}`, true) } catch (x) { msg('uMsg', x.message) }
   }
 });
+
+/* ---------- pop-ups ---------- */
+function toast(a) {
+  const el = document.createElement('div'); el.className = 'toast ' + (a.type === 'done' ? 'dn' : 'ad');
+  const head = a.type === 'done' ? `✓ ${a.name || 'Someone'} completed a task` : `${a.name || 'Someone'} added a task${a.assignee ? ' for ' + a.assignee : ''}`;
+  el.innerHTML = `<small>${esc(head)}</small><b>${esc(a.title)}</b>${a.note ? `<small>${esc(String(a.note).slice(0, 120))}</small>` : ''}`;
+  el.onclick = () => el.remove(); $('toasts').appendChild(el); setTimeout(() => el.remove(), 12000);
+}
+function toastNew() {
+  const mx = alerts.reduce((m, a) => Math.max(m, a.at || 0), 0);
+  if (toastSince === null) { toastSince = mx; return }
+  alerts.filter(a => a.at > toastSince && (!me || a.by !== me.id) && (a.type === 'added' || a.type === 'done')).slice(0, 3).reverse().forEach(toast);
+  toastSince = Math.max(toastSince, mx);
+}
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function setupPush() {
+  const bar = $('pushBar');
+  if (!pushOK()) {
+    if (isIOS && !standalone) { $('pushTxt').textContent = 'On iPhone: tap Share → Add to Home Screen, then open Office Tasks from your home screen to turn on pop-up notifications.'; $('pushOn').hidden = true; bar.hidden = false }
+    $('nStatus').textContent = 'This browser can\'t show pop-up notifications.'; return
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (Notification.permission === 'granted' && sub) { bar.hidden = true; $('nStatus').textContent = 'On for this device.'; api('push-subscribe', { method: 'POST', body: sub.toJSON() }).catch(() => { }); return }
+  if (Notification.permission === 'denied') { $('pushTxt').textContent = 'Notifications are blocked for this site. Allow them in your browser\'s site settings to get pop-ups.'; $('pushOn').hidden = true; bar.hidden = false; $('nStatus').textContent = 'Blocked in browser settings.'; return }
+  $('pushOn').hidden = false; bar.hidden = false; $('nStatus').textContent = 'Off for this device.';
+}
+async function turnOnPush() {
+  try {
+    const perm = await Notification.requestPermission(); if (perm !== 'granted') return setupPush();
+    const reg = await navigator.serviceWorker.ready;
+    const { key } = await api('push-key');
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((key.length + 3) % 4)), c => c.charCodeAt(0));
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    await api('push-subscribe', { method: 'POST', body: sub.toJSON() });
+    await api('push-test', { method: 'POST' });
+  } catch (e) { note('Couldn\'t turn on notifications on this device: ' + (e.message || e)) }
+  setupPush();
+}
+$('pushOn').onclick = turnOnPush;
+$('pushTest').onclick = async () => {
+  if (!pushOK() || Notification.permission !== 'granted') return turnOnPush();
+  try { const d = await api('push-test', { method: 'POST' }); $('nStatus').textContent = d.devices ? 'Test sent — it should pop up in a few seconds.' : 'Not set up on this device yet.' } catch (e) { $('nStatus').textContent = e.message }
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'refresh' && me) refresh() });
 
 /* ---------- start ---------- */
 (async () => {

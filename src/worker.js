@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { makeVapidKeys, sendPush } from "./push.js";
 
 const PAL = ["#2f5bd3", "#e0569b", "#0f7b6c", "#b7791f", "#8e3b8e", "#3d8b37", "#c8371e", "#4a5568"];
 const REP = ["daily", "weekdays", "weekly", "fortnightly", "monthly"];
@@ -47,6 +48,8 @@ export class Board extends DurableObject {
       this.sql.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, salt TEXT, hash TEXT, admin INTEGER, created INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid TEXT, exp INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS fails (email TEXT PRIMARY KEY, n INTEGER, until INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, uid TEXT, p256dh TEXT, auth TEXT, created INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS pushq (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT, payload TEXT, tries INTEGER DEFAULT 0)");
     });
   }
 
@@ -63,6 +66,33 @@ export class Board extends DurableObject {
     const k = randToken(18);
     this.sql.exec("INSERT INTO kv (k, v) VALUES ('digestKey', ?)", k);
     return k;
+  }
+  async vapid() {
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'vapid'").toArray()[0];
+    if (r) return JSON.parse(r.v);
+    const v = await makeVapidKeys();
+    this.sql.exec("INSERT INTO kv (k, v) VALUES ('vapid', ?)", JSON.stringify(v));
+    return v;
+  }
+  // Queue a push for everyone except the person who did it; sent from alarm() so it gets its own CPU budget
+  queuePush(byUid, payload) {
+    const subs = this.sql.exec("SELECT endpoint FROM subs WHERE uid != ?", byUid).toArray();
+    if (!subs.length) return;
+    for (const s of subs) this.sql.exec("INSERT INTO pushq (endpoint, payload) VALUES (?, ?)", s.endpoint, JSON.stringify(payload));
+    this.ctx.storage.setAlarm(Date.now() + 200);
+  }
+  async alarm() {
+    const vapid = await this.vapid();
+    const batch = this.sql.exec("SELECT q.id, q.endpoint, q.payload, q.tries, s.p256dh, s.auth FROM pushq q LEFT JOIN subs s ON s.endpoint = q.endpoint ORDER BY q.id LIMIT 3").toArray();
+    for (const j of batch) {
+      if (!j.p256dh) { this.sql.exec("DELETE FROM pushq WHERE id = ?", j.id); continue; }
+      let status = 0;
+      try { status = await sendPush({ endpoint: j.endpoint, p256dh: j.p256dh, auth: j.auth }, JSON.parse(j.payload), vapid, "mailto:" + (this.env.ADMIN_EMAIL || "admin@example.com")); } catch (e) { console.error("push", e); }
+      if (status === 404 || status === 410) { this.sql.exec("DELETE FROM subs WHERE endpoint = ?", j.endpoint); this.sql.exec("DELETE FROM pushq WHERE id = ?", j.id); }
+      else if ((status >= 200 && status < 300) || j.tries >= 3) this.sql.exec("DELETE FROM pushq WHERE id = ?", j.id);
+      else this.sql.exec("UPDATE pushq SET tries = tries + 1 WHERE id = ?", j.id);
+    }
+    if (this.sql.exec("SELECT COUNT(*) AS n FROM pushq").toArray()[0].n) this.ctx.storage.setAlarm(Date.now() + 500);
   }
   users() { return this.sql.exec("SELECT id, email, name, admin, created FROM users ORDER BY created").toArray(); }
   userOut(u) { return { id: u.id, email: u.email, name: u.name, admin: !!u.admin, createdAt: u.created }; }
@@ -83,7 +113,7 @@ export class Board extends DurableObject {
   }
   stateFor(me) {
     const b = this.board();
-    return { tasks: Object.values(b.tasks), people: b.people, alerts: me.admin ? b.alerts.slice(-80).reverse() : [], me: this.userOut(me) };
+    return { tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), me: this.userOut(me) };
   }
 
   async fetch(req) {
@@ -169,6 +199,20 @@ export class Board extends DurableObject {
       if (!me) return json({ error: "Not signed in" }, 401);
 
       if (path === "state" && method === "GET") return json(this.stateFor(me));
+      if (path === "push-key" && method === "GET") return json({ key: (await this.vapid()).publicKey });
+      if (path === "push-subscribe" && method === "POST") {
+        const ep = str(body.endpoint, 1000), p = str(body.keys?.p256dh, 200), a = str(body.keys?.auth, 100);
+        if (!/^https:\/\//.test(ep) || !p || !a) return json({ error: "Bad subscription." }, 400);
+        this.sql.exec("INSERT OR REPLACE INTO subs (endpoint, uid, p256dh, auth, created) VALUES (?, ?, ?, ?, ?)", ep, me.id, p, a, Date.now());
+        return json({ ok: true });
+      }
+      if (path === "push-unsubscribe" && method === "POST") { this.sql.exec("DELETE FROM subs WHERE endpoint = ? AND uid = ?", str(body.endpoint, 1000), me.id); return json({ ok: true }); }
+      if (path === "push-test" && method === "POST") {
+        const mine = this.sql.exec("SELECT endpoint FROM subs WHERE uid = ?", me.id).toArray();
+        for (const s of mine) this.sql.exec("INSERT INTO pushq (endpoint, payload) VALUES (?, ?)", s.endpoint, JSON.stringify({ title: "Notifications are on", body: "You'll get a pop-up when tasks are added or completed.", tag: "test" }));
+        if (mine.length) this.ctx.storage.setAlarm(Date.now() + 200);
+        return json({ ok: true, devices: mine.length });
+      }
       if (path === "digest-key" && method === "GET") return me.admin ? json({ key: this.digestKey() }) : json({ error: "Admin only" }, 403);
 
       if (path === "password" && method === "POST") {
@@ -187,6 +231,7 @@ export class Board extends DurableObject {
           const title = str(body.title, 200); if (!title) return json({ error: "Task needs a title." }, 400);
           const n = { id: uid(), title, assignee: str(body.assignee, 40), due: /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "", urgent: !!body.urgent, repeat: REP.includes(body.repeat) ? body.repeat : "", status: "open", notes: [], createdAt: now, createdBy: me.name };
           B.tasks[n.id] = n; alert("added", n);
+          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : ""), tag: "add-" + n.id });
         } else if (op === "people") {
           if (!Array.isArray(body.people)) return json({ error: "Bad list." }, 400);
           B.people = body.people.slice(0, 40).map((p, i) => ({ name: str(p?.name, 40), color: /^#[0-9a-f]{6}$/i.test(p?.color) ? p.color : PAL[i % PAL.length] })).filter((p) => p.name);
@@ -204,6 +249,7 @@ export class Board extends DurableObject {
             const name = str(body.name, 40) || me.name, note = str(body.note, 1000);
             t.status = "done"; t.doneAt = now; t.doneName = name; t.doneNote = note; t.doneBy = me.name;
             alert("done", t, { name, note });
+            this.queuePush(me.id, { title: "✓ Completed: " + t.title, body: `By ${name}` + (note ? ` — ${note}` : ""), tag: "done-" + t.id });
             if (REP.includes(t.repeat)) {
               const n = { id: uid(), title: t.title, assignee: t.assignee || "", due: nextDue(t.due, t.repeat), urgent: !!t.urgent, repeat: t.repeat, status: "open", notes: [], createdAt: now, createdBy: t.createdBy || "" };
               B.tasks[n.id] = n;
@@ -249,6 +295,7 @@ export class Board extends DurableObject {
         if (method === "DELETE" && id) {
           if (id === me.id) return json({ error: "You can't remove your own login." }, 400);
           this.sql.exec("DELETE FROM users WHERE id = ?", id);
+          this.sql.exec("DELETE FROM subs WHERE uid = ?", id);
           this.sql.exec("DELETE FROM sessions WHERE uid = ?", id);
           return json({ ok: true });
         }
