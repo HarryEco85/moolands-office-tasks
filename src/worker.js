@@ -126,6 +126,29 @@ export class Board extends DurableObject {
         return json({ ok: true }, 200, { "Set-Cookie": this.newSession(u.id) });
       }
 
+      if (path === "admin-reset" && method === "POST") {
+        const code = String(this.env.RESET_CODE || "");
+        const given = typeof body.code === "string" ? body.code.trim() : "";
+        const now = Date.now();
+        const f = this.sql.exec("SELECT n, until FROM fails WHERE email = '#reset'").toArray()[0];
+        if (f && f.until > now) return json({ error: "Too many wrong attempts. Try again in 10 minutes." }, 429);
+        if (code.length < 6) return json({ error: "No reset code is set up in Cloudflare yet." }, 400);
+        if (!safeEq(given, code)) {
+          const n = (f ? f.n : 0) + 1;
+          this.sql.exec("INSERT OR REPLACE INTO fails (email, n, until) VALUES ('#reset', ?, ?)", n >= 5 ? 0 : n, n >= 5 ? now + 600_000 : 0);
+          return json({ error: "That reset code doesn't match." }, 401);
+        }
+        const pw = typeof body.password === "string" ? body.password : "";
+        if (pw.length < 8) return json({ error: "Use at least 8 characters." }, 400);
+        const adminU = this.sql.exec("SELECT id FROM users WHERE admin = 1 ORDER BY created LIMIT 1").toArray()[0];
+        if (!adminU) return json({ error: "No admin login exists yet — use first-time setup." }, 400);
+        const { salt, hash } = await hashPw(pw);
+        this.sql.exec("UPDATE users SET salt = ?, hash = ?, email = ? WHERE id = ?", salt, hash, ADMIN_EMAIL, adminU.id);
+        this.sql.exec("DELETE FROM sessions WHERE uid = ?", adminU.id);
+        this.sql.exec("DELETE FROM fails");
+        return json({ ok: true }, 200, { "Set-Cookie": this.newSession(adminU.id) });
+      }
+
       if (path === "logout" && method === "POST") {
         const m = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)mt_session=([^;]+)/);
         if (m) this.sql.exec("DELETE FROM sessions WHERE token = ?", m[1]);

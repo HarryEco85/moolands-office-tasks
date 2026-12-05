@@ -41,16 +41,18 @@ function showAuth(mode, token) {
   const M = {
     login: ['Sign in', 'Office tasks for the Moolands team.', 'Sign in', 'Password'],
     setup: ['First-time setup', 'Create the admin login. You can add staff once you\'re in.', 'Create admin login', 'Choose a password'],
-    forgot: ['Forgot password', 'Ask Harry to reset it — he can set you a new temporary password from his Account page.', 'Back to sign in', 'Password'],
+    forgot: ['Forgot password', 'Staff: ask Harry to reset it from his Account page. Harry: enter the reset code you saved in Cloudflare and choose a new password.', 'Reset admin password', 'New password'],
   }[mode];
   $('aT').textContent = M[0]; $('aP').textContent = M[1]; $('aGo').textContent = M[2]; $('aPassL').textContent = M[3];
   $('fName').hidden = mode !== 'setup';
   $('fEmail').hidden = mode === 'forgot';
+  $('fCode').hidden = mode !== 'forgot';
   $('aEmail').readOnly = mode === 'setup';
-  $('fPass').hidden = mode === 'forgot';
-  $('fPass2').hidden = mode !== 'setup';
+  $('fPass2').hidden = mode !== 'setup' && mode !== 'forgot';
   $('aPass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
-  $('aForgot').hidden = mode !== 'login';
+  $('aForgot').hidden = mode !== 'login' && mode !== 'forgot';
+  $('aForgot').textContent = mode === 'forgot' ? 'Back to sign in' : 'Forgot password?';
+  $('aCode').value = '';
   $('aPass').value = ''; $('aPass2').value = '';
 }
 $('aForgot').onclick = () => showAuth(authMode === 'forgot' ? 'login' : 'forgot');
@@ -62,10 +64,11 @@ $('authForm').addEventListener('submit', async e => {
   if (!$('fPass').hidden && !pass) return err('Enter your password.');
   if (!$('fPass2').hidden) { if (pass.length < 8) return err('Use at least 8 characters.'); if (pass !== pass2) return err("Passwords don't match."); }
   if (authMode === 'setup' && !$('aName').value.trim()) return err('Enter your name.');
+  if (authMode === 'forgot' && !$('aCode').value.trim()) return err('Enter the reset code.');
   $('aGo').disabled = true;
   try {
-    if (authMode === 'forgot') return showAuth('login');
-    if (authMode === 'login') await api('login', { method: 'POST', body: { email, password: pass }, noRedirect: true });
+    if (authMode === 'forgot') await api('admin-reset', { method: 'POST', body: { code: $('aCode').value.trim(), password: pass }, noRedirect: true });
+    else if (authMode === 'login') await api('login', { method: 'POST', body: { email, password: pass }, noRedirect: true });
     else if (authMode === 'setup') await api('setup', { method: 'POST', body: { password: pass, name: $('aName').value.trim() }, noRedirect: true });
     await enterApp();
   } catch (x) {
