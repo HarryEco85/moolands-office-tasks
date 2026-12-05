@@ -14,7 +14,7 @@ const getSeen = () => { try { return +localStorage.getItem('mt-seen') || 0 } cat
 const setSeen = v => { try { localStorage.setItem('mt-seen', String(v)) } catch (e) { } };
 const dur = ms => { const m = Math.max(1, Math.round(Math.abs(ms) / 60000)); if (m < 60) return m + 'm'; const h = Math.floor(m / 60), mm = m % 60; if (h < 48) return h + 'h' + (mm ? ' ' + mm + 'm' : ''); return Math.round(h / 24) + ' days' };
 const hl = h => h < 1 ? Math.round(h * 60) + 'm' : h + 'h';
-const dueAt = t => Math.min(t.deadline || Infinity, t.due ? new Date(t.due + 'T23:59:59').getTime() : Infinity);
+const dueAt = t => { const v = Math.min(t.deadline || Infinity, t.due ? new Date(t.due + 'T23:59:59').getTime() : Infinity); return v === Infinity ? new Date(today() + 'T23:59:59').getTime() : v };
 const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progress' : 'open';
 
 /* ---------- API ---------- */
@@ -103,7 +103,10 @@ function render() {
   const live = x => st(x) !== 'done';
   $('vToday').textContent = tasks.filter(x => live(x) && isToday(x)).length; $('vAll').textContent = tasks.filter(live).length;
   document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view));
-  const vis = view === 'today' ? tasks.filter(isToday) : tasks;
+  const doneToday = x => st(x) === 'done' && !!x.doneAt && new Date(x.doneAt).toDateString() === new Date().toDateString();
+  $('vDone').textContent = tasks.filter(x => st(x) === 'done').length;
+  document.querySelector('.board').classList.toggle('donly', view === 'done');
+  const vis = view === 'today' ? tasks.filter(isToday) : view === 'all' ? tasks.filter(x => st(x) !== 'done' || doneToday(x)) : tasks.filter(x => st(x) === 'done');
   const todo = vis.filter(t => st(t) === 'open'), prog = vis.filter(t => st(t) === 'progress'), done = vis.filter(t => st(t) === 'done'), active = [...todo, ...prog];
   const td = today();
   $('sOpen').textContent = loaded ? todo.length : '–';
@@ -143,8 +146,8 @@ function render() {
   const L = '<div class="empty">Loading…</div>';
   $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : `<div class="empty">${view === 'today' ? 'Nothing due today. Nice.' : 'Nothing to do here. Nice.'}</div>`;
   $('progList').innerHTML = !loaded ? L : p.length ? p.map(row).join('') : '<div class="empty">Drag a task here, or tap Start.</div>';
-  const dl = showAllDone ? d : d.slice(0, 15);
-  $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > 15 ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : `<div class="empty">${view === 'today' ? 'Tasks completed today land here.' : 'Completed tasks land here.'}</div>`;
+  const lim = view === 'done' ? 50 : 15, dl = showAllDone ? d : d.slice(0, lim);
+  $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > lim ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : `<div class="empty">${view === 'done' ? 'No completed tasks yet.' : 'Tasks completed today land here. They move to All completed tomorrow.'}</div>`;
   const seen = getSeen(), mine = a => me && a.by === me.id, unread = alerts.filter(a => a.at > seen && !mine(a)).length;
   $('bellN').hidden = !unread; $('bellN').textContent = unread;
   const verb = { added: 'added', done: 'completed', reopened: 'reopened', deleted: 'deleted', started: 'started', note: 'added a note to' };
