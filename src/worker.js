@@ -4,6 +4,7 @@ import { makeVapidKeys, sendPush } from "./push.js";
 const PAL = ["#2f5bd3", "#e0569b", "#0f7b6c", "#b7791f", "#8e3b8e", "#3d8b37", "#c8371e", "#4a5568"];
 const REP = ["daily", "weekdays", "weekly", "fortnightly", "monthly"];
 const SESSION_DAYS = 30;
+const hrs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n * 4) / 4, 720) : 0; };
 const PBKDF2_ITER = 10000; // kept low to fit the Workers free-plan CPU limit; logins are rate-limited below
 
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...h } });
@@ -234,8 +235,9 @@ export class Board extends DurableObject {
         if (op === "add") {
           const title = str(body.title, 200); if (!title) return json({ error: "Task needs a title." }, 400);
           const n = { id: uid(), title, assignee: str(body.assignee, 40), due: /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "", urgent: !!body.urgent, repeat: REP.includes(body.repeat) ? body.repeat : "", status: "open", notes: [], createdAt: now, createdBy: me.name };
+          n.hours = hrs(body.hours); n.deadline = n.hours ? now + n.hours * 3600e3 : 0;
           B.tasks[n.id] = n; alert("added", n);
-          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : ""), tag: "add-" + n.id });
+          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + (n.hours ? ` · ${n.hours < 1 ? Math.round(n.hours * 60) + " mins" : n.hours + "h"} to complete` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : ""), tag: "add-" + n.id });
         } else if (op === "people") {
           if (!Array.isArray(body.people)) return json({ error: "Bad list." }, 400);
           B.people = body.people.slice(0, 40).map((p, i) => ({ name: str(p?.name, 40), color: /^#[0-9a-f]{6}$/i.test(p?.color) ? p.color : PAL[i % PAL.length] })).filter((p) => p.name);
@@ -246,6 +248,7 @@ export class Board extends DurableObject {
             if ("urgent" in body) t.urgent = !!body.urgent;
             if ("repeat" in body) t.repeat = REP.includes(body.repeat) ? body.repeat : "";
             if ("due" in body) t.due = /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "";
+            if ("hours" in body) { t.hours = hrs(body.hours); t.deadline = t.hours ? now + t.hours * 3600e3 : 0; }
           } else if (op === "move") {
             if (body.to === "progress") { t.status = "progress"; t.startedAt = now; t.startedBy = me.name; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); alert("started", t); }
             else if (body.to === "open") { const was = t.status; t.status = "open"; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); if (was === "done") alert("reopened", t); }
@@ -256,6 +259,7 @@ export class Board extends DurableObject {
             this.queuePush(me.id, { title: "✓ Completed: " + t.title, body: `By ${name}` + (note ? ` — ${note}` : ""), tag: "done-" + t.id });
             if (REP.includes(t.repeat)) {
               const n = { id: uid(), title: t.title, assignee: t.assignee || "", due: nextDue(t.due, t.repeat), urgent: !!t.urgent, repeat: t.repeat, status: "open", notes: [], createdAt: now, createdBy: t.createdBy || "" };
+              n.hours = hrs(t.hours); n.deadline = n.hours ? now + n.hours * 3600e3 : 0;
               B.tasks[n.id] = n;
             }
           } else if (op === "note") {

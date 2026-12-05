@@ -94,17 +94,18 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 </style>
 
 <style>
-.add{display:grid;grid-template-columns:minmax(0,1fr) 150px 150px 150px auto auto;gap:8px;background:var(--pan);border:1px solid var(--line);border-radius:12px;padding:10px}
+.add{display:grid;grid-template-columns:minmax(0,1fr) 140px 150px 140px 140px auto auto;gap:8px;background:var(--pan);border:1px solid var(--line);border-radius:12px;padding:10px}
 .add input,.add select,.row select{height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
 .flagtog{height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-weight:600;white-space:nowrap}
 .flagtog[aria-pressed=true]{background:var(--brick);border-color:var(--brick);color:#fff}
 .go{height:44px;border:0;border-radius:8px;background:var(--gr);color:var(--on);font-weight:700;padding:0 20px}
-@media(max-width:800px){.add{grid-template-columns:1fr 1fr}.add #tTitle{grid-column:1/-1}.go{grid-column:1/-1}}
+@media(max-width:1000px){.add{grid-template-columns:1fr 1fr}.add #tTitle{grid-column:1/-1}.go{grid-column:1/-1}}
 </style>
 <form class="add" id="addForm" autocomplete="off">
   <input id="tTitle" placeholder="What needs doing?" maxlength="200" aria-label="Task">
   <select id="tWho" aria-label="Assign to"></select>
   <input id="tDue" type="date" aria-label="Due date">
+  <select id="tHrs" aria-label="Time to complete"><option value="">No time limit</option><option value="0.5">30 mins</option><option value="1">1 hour</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>
   <select id="tRep" aria-label="Repeat"><option value="">Doesn't repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select>
   <button type="button" class="flagtog" id="tUrg" aria-pressed="false">⚑ Urgent</button>
   <button class="go">Add task</button>
@@ -145,6 +146,8 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .meta .late{color:var(--brick);font-weight:600}
 .meta .uf{color:var(--brick);font-weight:700}
 .meta .rp{color:var(--ink);font-weight:600}
+.meta .tl{color:var(--ink);font-weight:600;white-space:nowrap}.meta .tl.soon{color:#b7791f}.meta .tl.over{color:var(--brick)}
+.meta .ok{color:var(--grd);font-weight:600}
 .meta .cb{color:var(--ink);font-weight:600}
 .notes{margin:6px 0 0;padding:0;list-style:none;font-size:14px}
 .notes li{border-left:3px solid #f0b429;padding:5px 9px;margin-top:5px;background:var(--soft);overflow-wrap:anywhere;white-space:pre-wrap}

@@ -11,6 +11,9 @@ const colorOf = n => (people.find(p => p.name === n) || {}).color || '#9a948b';
 const note = t => { $('note').hidden = !t; $('note').textContent = t || '' };
 const getSeen = () => { try { return +localStorage.getItem('mt-seen') || 0 } catch (e) { return 0 } };
 const setSeen = v => { try { localStorage.setItem('mt-seen', String(v)) } catch (e) { } };
+const dur = ms => { const m = Math.max(1, Math.round(Math.abs(ms) / 60000)); if (m < 60) return m + 'm'; const h = Math.floor(m / 60), mm = m % 60; if (h < 48) return h + 'h' + (mm ? ' ' + mm + 'm' : ''); return Math.round(h / 24) + ' days' };
+const hl = h => h < 1 ? Math.round(h * 60) + 'm' : h + 'h';
+const dueAt = t => Math.min(t.deadline || Infinity, t.due ? new Date(t.due + 'T23:59:59').getTime() : Infinity);
 const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progress' : 'open';
 
 /* ---------- API ---------- */
@@ -31,7 +34,8 @@ function apply(d) {
 }
 async function refresh() { try { apply(await api('state')); note('') } catch (e) { if (e.message !== 'signed-out') note("Can't reach the board right now — retrying.") } }
 async function op(body) { try { apply(await api('op', { method: 'POST', body })); note('') } catch (e) { if (e.message !== 'signed-out') note(e.message) } }
-function startPolling() { clearInterval(pollT); pollT = setInterval(() => { if (!document.hidden) refresh() }, 8000) }
+let tick = null;
+function startPolling() { clearInterval(pollT); pollT = setInterval(() => { if (!document.hidden) refresh() }, 8000); clearInterval(tick); tick = setInterval(() => { if (!document.hidden && loaded && $('ov').hidden) render() }, 60000) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) refresh() });
 
 /* ---------- auth screens ---------- */
@@ -104,7 +108,7 @@ function render() {
     (active.some(t => !t.assignee) ? `<button class="chip" data-f="" aria-pressed="${filter === ''}">Unassigned <small>${cnt('')}</small></button>` : '') +
     `<button class="chip team" id="teamBtn">Edit team</button>`;
   const f = t => filter === 'all' || (t.assignee || '') === filter;
-  const srt = (a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || ((a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0);
+  const srt = (a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || (dueAt(a) - dueAt(b) || 0) || (b.createdAt || 0) - (a.createdAt || 0);
   const o = todo.filter(f).sort(srt), p = prog.filter(f).sort(srt), d = done.filter(f).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
   $('cOpen').textContent = o.length; $('cProg').textContent = p.length; $('cDone').textContent = d.length;
   const opts = a => '<option value="">Unassigned</option>' + people.map(q => `<option${q.name === a ? ' selected' : ''}>${esc(q.name)}</option>`).join('');
@@ -116,8 +120,8 @@ function render() {
   };
   const row = t => {
     const s = st(t), dn = s === 'done';
-    const meta = dn ? `${whoTag(t.assignee)}<span class="cb">✓ Completed by ${esc(t.doneName || '')}</span><span>${esc(ago(t.doneAt))}</span>`
-      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${t.due < td ? 'Overdue · ' : 'Due '}${esc(dueTxt(t.due))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
+    const meta = dn ? `${whoTag(t.assignee)}<span class="cb">✓ Completed by ${esc(t.doneName || '')}</span>${t.deadline && t.doneAt ? (t.doneAt <= t.deadline ? `<span class="ok">On time (${hl(t.hours)})</span>` : `<span class="late">Late by ${dur(t.doneAt - t.deadline)}</span>`) : ''}<span>${esc(ago(t.doneAt))}</span>`
+      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${t.deadline ? (() => { const left = t.deadline - Date.now(); return `<span class="tl ${left < 0 ? 'over' : left < 3600e3 ? 'soon' : ''}">⏱ ${left < 0 ? 'Overdue by ' + dur(left) : dur(left) + ' left'} <small style="font-weight:400">(of ${hl(t.hours)})</small></span>` })() : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${t.due < td ? 'Overdue · ' : 'Due '}${esc(dueTxt(t.due))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
     const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button><button class="x" data-a="del" aria-label="Delete">✕</button>`
       : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button><button class="x" data-a="del" aria-label="Delete">✕</button>`;
     return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}" data-id="${esc(t.id)}" draggable="true">
@@ -174,8 +178,8 @@ function moveTo(t, col) {
 $('tUrg').onclick = () => { urgent = !urgent; $('tUrg').setAttribute('aria-pressed', urgent) };
 $('addForm').addEventListener('submit', e => {
   e.preventDefault(); const title = $('tTitle').value.trim(); if (!title) return $('tTitle').focus();
-  const body = { op: 'add', title, assignee: $('tWho').value, due: $('tDue').value || '', urgent, repeat: $('tRep').value };
-  $('tTitle').value = ''; $('tDue').value = ''; $('tRep').value = ''; urgent = false; $('tUrg').setAttribute('aria-pressed', 'false');
+  const body = { op: 'add', title, assignee: $('tWho').value, due: $('tDue').value || '', urgent, repeat: $('tRep').value, hours: Number($('tHrs').value) || 0 };
+  $('tTitle').value = ''; $('tDue').value = ''; $('tRep').value = ''; $('tHrs').value = ''; urgent = false; $('tUrg').setAttribute('aria-pressed', 'false');
   op(body);
 });
 const savePeople = list => op({ op: 'people', people: list });
