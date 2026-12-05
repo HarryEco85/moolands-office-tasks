@@ -49,6 +49,8 @@ export class Board extends DurableObject {
       this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid TEXT, exp INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS fails (email TEXT PRIMARY KEY, n INTEGER, until INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, uid TEXT, p256dh TEXT, auth TEXT, created INTEGER)");
+      try { this.sql.exec("ALTER TABLE subs ADD COLUMN mobile INTEGER") } catch (e) { }
+      this.sql.exec("DELETE FROM subs WHERE mobile IS NULL OR mobile = 1"); // PCs only
       this.sql.exec("CREATE TABLE IF NOT EXISTS pushq (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT, payload TEXT, tries INTEGER DEFAULT 0)");
     });
   }
@@ -76,7 +78,7 @@ export class Board extends DurableObject {
   }
   // Queue a push for everyone except the person who did it; sent from alarm() so it gets its own CPU budget
   queuePush(byUid, payload) {
-    const subs = this.sql.exec("SELECT endpoint FROM subs WHERE uid != ?", byUid).toArray();
+    const subs = this.sql.exec("SELECT endpoint FROM subs WHERE uid != ? AND mobile = 0", byUid).toArray();
     if (!subs.length) return;
     for (const s of subs) this.sql.exec("INSERT INTO pushq (endpoint, payload) VALUES (?, ?)", s.endpoint, JSON.stringify(payload));
     this.ctx.storage.setAlarm(Date.now() + 200);
@@ -203,7 +205,9 @@ export class Board extends DurableObject {
       if (path === "push-subscribe" && method === "POST") {
         const ep = str(body.endpoint, 1000), p = str(body.keys?.p256dh, 200), a = str(body.keys?.auth, 100);
         if (!/^https:\/\//.test(ep) || !p || !a) return json({ error: "Bad subscription." }, 400);
-        this.sql.exec("INSERT OR REPLACE INTO subs (endpoint, uid, p256dh, auth, created) VALUES (?, ?, ?, ?, ?)", ep, me.id, p, a, Date.now());
+        const ua = req.headers.get("User-Agent") || "";
+        if (/Android|iPhone|iPad|iPod|Mobi/i.test(ua) || req.headers.get("Sec-CH-UA-Mobile") === "?1") { this.sql.exec("DELETE FROM subs WHERE endpoint = ?", ep); return json({ error: "Notifications are for PCs only." }, 400); }
+        this.sql.exec("INSERT OR REPLACE INTO subs (endpoint, uid, p256dh, auth, created, mobile) VALUES (?, ?, ?, ?, ?, 0)", ep, me.id, p, a, Date.now());
         return json({ ok: true });
       }
       if (path === "push-unsubscribe" && method === "POST") { this.sql.exec("DELETE FROM subs WHERE endpoint = ? AND uid = ?", str(body.endpoint, 1000), me.id); return json({ ok: true }); }

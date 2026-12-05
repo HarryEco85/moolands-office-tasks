@@ -264,9 +264,15 @@ function toastNew() {
 }
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const isMobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) || isIOS;
 const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 async function setupPush() {
   const bar = $('pushBar');
+  if (isMobile) {
+    bar.hidden = true; $('pushTest').hidden = true; $('nStatus').textContent = 'Pop-up notifications are sent to PCs only.';
+    try { const reg = await navigator.serviceWorker?.ready; const sub = await reg?.pushManager?.getSubscription(); if (sub) { api('push-unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => { }); await sub.unsubscribe() } } catch (e) { }
+    return
+  }
   if (!pushOK()) {
     if (isIOS && !standalone) { $('pushTxt').textContent = 'On iPhone: tap Share → Add to Home Screen, then open Office Tasks from your home screen to turn on pop-up notifications.'; $('pushOn').hidden = true; bar.hidden = false }
     $('nStatus').textContent = 'This browser can\'t show pop-up notifications.'; return

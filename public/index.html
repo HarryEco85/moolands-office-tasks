@@ -83,6 +83,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 <div class="pushbar" id="pushBar" hidden><span id="pushTxt">Get a pop-up on this device when tasks are added or completed.</span><button class="go" id="pushOn" type="button">Turn on notifications</button></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <style>
+.pushbar[hidden]{display:none}
 .pushbar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--pan);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-weight:600}
 .pushbar .go{flex:none}
 .toasts{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:grid;gap:8px;z-index:20;width:min(440px,calc(100% - 24px))}
