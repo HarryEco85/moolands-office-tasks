@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
 const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
+let view = (() => { try { return localStorage.getItem('mt-view') || 'today' } catch (e) { return 'today' } })();
 let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = 'all', urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
 
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
@@ -91,8 +92,19 @@ async function enterApp() {
 }
 
 /* ---------- render ---------- */
+const isToday = t => {
+  const td = today(), endToday = new Date(td + 'T23:59:59').getTime();
+  if (st(t) === 'done') return !!t.doneAt && new Date(t.doneAt).toDateString() === new Date().toDateString();
+  if (st(t) === 'progress') return true;
+  if (t.deadline && t.deadline <= endToday) return true;
+  return !t.due || t.due <= td;
+};
 function render() {
-  const todo = tasks.filter(t => st(t) === 'open'), prog = tasks.filter(t => st(t) === 'progress'), done = tasks.filter(t => st(t) === 'done'), active = [...todo, ...prog];
+  const live = x => st(x) !== 'done';
+  $('vToday').textContent = tasks.filter(x => live(x) && isToday(x)).length; $('vAll').textContent = tasks.filter(live).length;
+  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view));
+  const vis = view === 'today' ? tasks.filter(isToday) : tasks;
+  const todo = vis.filter(t => st(t) === 'open'), prog = vis.filter(t => st(t) === 'progress'), done = vis.filter(t => st(t) === 'done'), active = [...todo, ...prog];
   const td = today();
   $('sOpen').textContent = loaded ? todo.length : '–';
   $('sProg').textContent = loaded ? prog.length : '–';
@@ -129,10 +141,10 @@ function render() {
     <div><div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
   };
   const L = '<div class="empty">Loading…</div>';
-  $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : '<div class="empty">Nothing to do here. Nice.</div>';
+  $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : `<div class="empty">${view === 'today' ? 'Nothing due today. Nice.' : 'Nothing to do here. Nice.'}</div>`;
   $('progList').innerHTML = !loaded ? L : p.length ? p.map(row).join('') : '<div class="empty">Drag a task here, or tap Start.</div>';
   const dl = showAllDone ? d : d.slice(0, 15);
-  $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > 15 ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : '<div class="empty">Completed tasks land here.</div>';
+  $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > 15 ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : `<div class="empty">${view === 'today' ? 'Tasks completed today land here.' : 'Completed tasks land here.'}</div>`;
   const seen = getSeen(), mine = a => me && a.by === me.id, unread = alerts.filter(a => a.at > seen && !mine(a)).length;
   $('bellN').hidden = !unread; $('bellN').textContent = unread;
   const verb = { added: 'added', done: 'completed', reopened: 'reopened', deleted: 'deleted', started: 'started', note: 'added a note to' };
@@ -180,11 +192,12 @@ $('addForm').addEventListener('submit', e => {
   e.preventDefault(); const title = $('tTitle').value.trim(); if (!title) return $('tTitle').focus();
   const body = { op: 'add', title, assignee: $('tWho').value, due: $('tDue').value || '', urgent, repeat: $('tRep').value, hours: Number($('tHrs').value) || 0 };
   $('tTitle').value = ''; $('tDue').value = ''; $('tRep').value = ''; $('tHrs').value = ''; urgent = false; $('tUrg').setAttribute('aria-pressed', 'false');
-  op(body);
+  op(body).then(() => { if (view === 'today' && body.due && body.due > today()) note('Added — it\'s due ' + dueTxt(body.due) + ', so it\'s under All tasks until then.') });
 });
 const savePeople = list => op({ op: 'people', people: list });
 document.addEventListener('click', e => {
   const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; render(); return }
+  const vb = e.target.closest('[data-view]'); if (vb) { view = vb.dataset.view; try { localStorage.setItem('mt-view', view) } catch (x) { } render(); return }
   if (e.target.closest('#teamBtn')) { $('teamDrawer').classList.add('on'); return }
   if (e.target.closest('#acctBtn')) { $('acctDrawer').classList.add('on'); if (me && me.admin) loadUsers(); return }
   if (e.target.closest('#bellBtn')) { $('alertDrawer').classList.add('on'); render(); setTimeout(() => { setSeen(Date.now()) }, 50); return }

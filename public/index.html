@@ -105,20 +105,25 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
   <input id="tTitle" placeholder="What needs doing?" maxlength="200" aria-label="Task">
   <select id="tWho" aria-label="Assign to"></select>
   <input id="tDue" type="date" aria-label="Due date">
-  <select id="tHrs" aria-label="Time to complete"><option value="">No time limit</option><option value="0.5">30 mins</option><option value="1">1 hour</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>
+  <select id="tHrs" aria-label="Time to complete"><option value="">⏱ Time limit</option><option value="0.5">30 mins</option><option value="1">1 hour</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>
   <select id="tRep" aria-label="Repeat"><option value="">Doesn't repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select>
   <button type="button" class="flagtog" id="tUrg" aria-pressed="false">⚑ Urgent</button>
   <button class="go">Add task</button>
 </form>
 
 <style>
-.flags{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--pan);border-radius:14px;padding:5px;margin:16px 0 0;max-width:520px}
+.tabs button{height:46px;border:0;border-radius:10px;background:none;font-weight:700;font-size:16px;color:var(--mut)}
+.tabs button[aria-pressed=true]{background:#1a222d;color:#fff}
+.tabs small{font-weight:600;opacity:.75;margin-left:4px}
+.flags{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 16px}
 .chip{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--pan);font-weight:600;font-size:15px}
 .chip[aria-pressed=true]{background:#1a222d;color:#fff;border-color:#1a222d}
 .chip small{font-weight:500;opacity:.7}
 .dot{width:12px;height:12px;border-radius:3px;flex:none;clip-path:polygon(0 0,100% 0,78% 50%,100% 100%,0 100%)}
 .team{margin-left:auto;border-style:dashed}
 </style>
+<div class="tabs" role="tablist" aria-label="Which tasks"><button type="button" data-view="today" aria-pressed="true">Today's tasks <small id="vToday"></small></button><button type="button" data-view="all" aria-pressed="false">All tasks <small id="vAll"></small></button></div>
 <nav class="flags" id="flags" aria-label="Filter by person"></nav>
 
 <style>
