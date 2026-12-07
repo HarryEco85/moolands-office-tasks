@@ -62,6 +62,11 @@ export class Board extends DurableObject {
       try { this.sql.exec("ALTER TABLE subs ADD COLUMN mobile INTEGER") } catch (e) { }
       this.sql.exec("DELETE FROM subs WHERE mobile IS NULL OR mobile = 1"); // PCs only
       this.sql.exec("CREATE TABLE IF NOT EXISTS pushq (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT, payload TEXT, tries INTEGER DEFAULT 0)");
+      if (!this.sql.exec("SELECT 1 FROM kv WHERE k = 'mig_overdue'").toArray().length) {
+        const r = this.sql.exec("SELECT v FROM kv WHERE k = 'board'").toArray()[0];
+        if (r) { const b = JSON.parse(r.v); for (const t of Object.values(b.tasks || {})) if (t.deadline && t.deadline < Date.now()) t.overdueSent = true; this.sql.exec("UPDATE kv SET v = ? WHERE k = 'board'", JSON.stringify(b)); }
+        this.sql.exec("INSERT INTO kv (k, v) VALUES ('mig_overdue', '1')");
+      }
     });
   }
 
@@ -86,14 +91,45 @@ export class Board extends DurableObject {
     this.sql.exec("INSERT INTO kv (k, v) VALUES ('vapid', ?)", JSON.stringify(v));
     return v;
   }
-  // Queue a push for everyone except the person who did it; sent from alarm() so it gets its own CPU budget
-  queuePush(byUid, payload) {
-    const subs = this.sql.exec("SELECT endpoint FROM subs WHERE uid != ? AND mobile = 0", byUid).toArray();
-    if (!subs.length) return;
+  uidsForName(name) {
+    if (!name) return [];
+    return this.sql.exec("SELECT id FROM users WHERE lower(name) = lower(?)", name).toArray().map((u) => u.id);
+  }
+  // Queue a push for everyone except `byUid` and anyone in `skip`; sent from alarm() so it gets its own CPU budget
+  queuePush(byUid, payload, skip = []) {
+    const subs = this.sql.exec("SELECT endpoint, uid FROM subs WHERE uid != ? AND mobile = 0", byUid).toArray().filter((x) => !skip.includes(x.uid));
     for (const s of subs) this.sql.exec("INSERT INTO pushq (endpoint, payload) VALUES (?, ?)", s.endpoint, JSON.stringify(payload));
-    this.ctx.storage.setAlarm(Date.now() + 200);
+    if (subs.length) this.ctx.storage.setAlarm(Date.now() + 200);
+  }
+  // Queue a push only to the given users (never to `byUid`)
+  queuePushTo(uids, byUid, payload) {
+    const want = uids.filter((u) => u && u !== byUid);
+    if (!want.length) return;
+    const subs = this.sql.exec("SELECT endpoint, uid FROM subs WHERE mobile = 0").toArray().filter((x) => want.includes(x.uid));
+    for (const s of subs) this.sql.exec("INSERT INTO pushq (endpoint, payload) VALUES (?, ?)", s.endpoint, JSON.stringify(payload));
+    if (subs.length) this.ctx.storage.setAlarm(Date.now() + 200);
+  }
+  adminIds() { return this.sql.exec("SELECT id FROM users WHERE admin = 1").toArray().map((u) => u.id); }
+  // Wake up for the next deadline (to send overdue pop-ups) unless a push is already queued sooner
+  async scheduleNext() {
+    if (this.sql.exec("SELECT COUNT(*) AS n FROM pushq").toArray()[0].n) { await this.ctx.storage.setAlarm(Date.now() + 300); return; }
+    const now = Date.now();
+    const next = Object.values(this.board().tasks).filter((t) => t.status !== "done" && t.deadline && !t.overdueSent).map((t) => t.deadline).reduce((m, d) => Math.min(m, d), Infinity);
+    if (next !== Infinity) await this.ctx.storage.setAlarm(Math.max(next + 5000, now + 1000));
+  }
+  checkOverdue() {
+    const b = this.board(), now = Date.now();
+    let changed = false;
+    for (const t of Object.values(b.tasks)) {
+      if (t.status === "done" || !t.deadline || t.overdueSent || t.deadline > now) continue;
+      t.overdueSent = true; changed = true;
+      const to = [...new Set([...this.uidsForName(t.assignee), ...this.adminIds()])];
+      this.queuePushTo(to, "", { title: "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id });
+    }
+    if (changed) this.save(b);
   }
   async alarm() {
+    this.checkOverdue();
     const vapid = await this.vapid();
     const batch = this.sql.exec("SELECT q.id, q.endpoint, q.payload, q.tries, s.p256dh, s.auth FROM pushq q LEFT JOIN subs s ON s.endpoint = q.endpoint ORDER BY q.id LIMIT 3").toArray();
     for (const j of batch) {
@@ -104,7 +140,7 @@ export class Board extends DurableObject {
       else if ((status >= 200 && status < 300) || j.tries >= 3) this.sql.exec("DELETE FROM pushq WHERE id = ?", j.id);
       else this.sql.exec("UPDATE pushq SET tries = tries + 1 WHERE id = ?", j.id);
     }
-    if (this.sql.exec("SELECT COUNT(*) AS n FROM pushq").toArray()[0].n) this.ctx.storage.setAlarm(Date.now() + 500);
+    await this.scheduleNext();
   }
   users() { return this.sql.exec("SELECT id, email, name, admin, created FROM users ORDER BY created").toArray(); }
   userOut(u) { return { id: u.id, email: u.email, name: u.name, admin: !!u.admin, createdAt: u.created }; }
@@ -210,6 +246,21 @@ export class Board extends DurableObject {
       if (path === "digest" && method === "GET") {
         const given = url.searchParams.get("key") || "";
         if (!this.users().length || !safeEq(given, this.digestKey())) return json({ error: "Forbidden" }, 403);
+        if (url.searchParams.get("weekly")) {
+          const B = this.board(), now = Date.now(), from = now - 7 * 864e5;
+          const done = Object.values(B.tasks).filter((t) => t.status === "done" && t.doneAt >= from);
+          const per = {};
+          for (const t of done) {
+            const k = t.doneName || "Unknown"; per[k] ||= { completed: 0, onTime: 0, late: 0, noLimit: 0 };
+            per[k].completed++;
+            if (!t.deadline) per[k].noLimit++; else if (t.doneAt <= t.deadline) per[k].onTime++; else per[k].late++;
+          }
+          const open = Object.values(B.tasks).filter((t) => t.status !== "done");
+          const overdue = open.filter((t) => (t.deadline && t.deadline < now) || (t.due && t.due < today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", addedBy: t.createdBy, added: new Date(t.createdAt).toISOString() }));
+          const olderThanWeek = open.filter((t) => t.createdAt < from && !(t.due && t.due > today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", added: new Date(t.createdAt).toISOString() }));
+          const timed = done.filter((t) => t.deadline);
+          return json({ period: { from: new Date(from).toISOString(), to: new Date(now).toISOString() }, totalCompleted: done.length, onTimeRate: timed.length ? Math.round(100 * timed.filter((t) => t.doneAt <= t.deadline).length / timed.length) : null, perPerson: per, stillOpen: open.length, overdueNow: overdue, openForOverAWeek: olderThanWeek });
+        }
         const since = Number(url.searchParams.get("since") || Date.now() - 3600_000);
         const done = this.board().alerts.filter((a) => a.type === "done" && a.at > since)
           .map((a) => ({ title: a.title, completedBy: a.name, assignedTo: a.assignee, note: a.note || "", at: new Date(a.at).toISOString() }));
@@ -256,21 +307,34 @@ export class Board extends DurableObject {
           const n = { id: uid(), title, assignee: str(body.assignee, 40), due: /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "", urgent: !!body.urgent, repeat: REP.includes(body.repeat) ? body.repeat : "", status: "open", notes: [], createdAt: now, createdBy: me.name };
           n.hours = hrs(body.hours); n.deadline = n.hours ? now + n.hours * 3600e3 : 0;
           B.tasks[n.id] = n; alert("added", n);
-          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + (n.hours ? ` · ${n.hours < 1 ? Math.round(n.hours * 60) + " mins" : n.hours + "h"} to complete` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : ""), tag: "add-" + n.id });
+          const extra = (n.hours ? ` · ${n.hours < 1 ? Math.round(n.hours * 60) + " mins" : n.hours + "h"} to complete` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : "");
+          const mine = this.uidsForName(n.assignee);
+          this.queuePushTo(mine, me.id, { title: (n.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: n.title + extra, tag: "add-" + n.id });
+          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + extra, tag: "add-" + n.id }, mine);
         } else if (op === "people") {
           if (!Array.isArray(body.people)) return json({ error: "Bad list." }, 400);
           B.people = body.people.slice(0, 40).map((p, i) => ({ name: str(p?.name, 40), color: /^#[0-9a-f]{6}$/i.test(p?.color) ? p.color : PAL[i % PAL.length] })).filter((p) => p.name);
         } else {
           if (!t) return json({ error: "That task no longer exists." }, 400);
-          if (op === "update") {
+          if (op === "update" || op === "edit") {
+            const before = t.assignee || "";
+            if ("title" in body) { const ti = str(body.title, 200); if (!ti) return json({ error: "Task needs a title." }, 400); t.title = ti; }
             if ("assignee" in body) t.assignee = str(body.assignee, 40);
             if ("urgent" in body) t.urgent = !!body.urgent;
             if ("repeat" in body) t.repeat = REP.includes(body.repeat) ? body.repeat : "";
             if ("due" in body) t.due = /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "";
-            if ("hours" in body) { t.hours = hrs(body.hours); t.deadline = t.hours ? now + t.hours * 3600e3 : 0; }
+            if ("hours" in body || "due" in body || "repeat" in body) {
+              if ("hours" in body) t.hours = hrs(body.hours);
+              const td = today();
+              t.deadline = !t.hours ? 0 : (t.repeat && t.due && t.due > td) ? londonAt(t.due, WORKDAY_START) + t.hours * 3600e3 : (t.createdAt || now) + t.hours * 3600e3;
+              t.overdueSent = !!t.deadline && t.deadline <= now; // don't fire an overdue pop-up just because of an edit
+            }
+            if ((t.assignee || "") !== before && t.assignee && t.status !== "done") {
+              this.queuePushTo(this.uidsForName(t.assignee), me.id, { title: (t.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: t.title, tag: "assign-" + t.id });
+            }
           } else if (op === "move") {
             if (body.to === "progress") { t.status = "progress"; t.startedAt = now; t.startedBy = me.name; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); alert("started", t); }
-            else if (body.to === "open") { const was = t.status; t.status = "open"; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); if (was === "done") alert("reopened", t); }
+            else if (body.to === "open") { const was = t.status; t.status = "open"; if (t.deadline && t.deadline > now) t.overdueSent = false; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); if (was === "done") alert("reopened", t); }
           } else if (op === "complete") {
             const name = str(body.name, 40) || me.name, note = str(body.note, 1000);
             t.status = "done"; t.doneAt = now; t.doneName = name; t.doneNote = note; t.doneBy = me.name;
@@ -286,10 +350,14 @@ export class Board extends DurableObject {
             const name = str(body.name, 40) || me.name;
             t.notes = [...(Array.isArray(t.notes) ? t.notes : []), { name, text, at: now }].slice(-50);
             alert("note", t, { name, note: text });
-          } else if (op === "delete") { delete B.tasks[t.id]; alert("deleted", t); }
+          } else if (op === "delete") {
+            if (!me.admin && (t.createdBy || "").toLowerCase() !== (me.name || "").toLowerCase()) return json({ error: "Only Harry or the person who added a task can delete it." }, 403);
+            delete B.tasks[t.id]; alert("deleted", t);
+          }
           else return json({ error: "Unknown action." }, 400);
         }
         this.save(B);
+        await this.scheduleNext();
         return json(this.stateFor(me));
       }
 

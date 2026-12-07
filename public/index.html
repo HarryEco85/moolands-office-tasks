@@ -173,7 +173,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 <main class="board">
   <section class="col" data-col="open"><h2>To do <span id="cOpen"></span></h2><div class="list" id="openList"><div class="empty">Loading…</div></div></section>
   <section class="col prog" data-col="progress"><h2>In progress <span id="cProg"></span></h2><div class="list" id="progList"><div class="empty">Loading…</div></div></section>
-  <section class="col" data-col="done"><h2>Completed <span id="cDone"></span></h2><div class="list" id="doneList"><div class="empty">Loading…</div></div></section>
+  <section class="col" data-col="done"><h2>Completed <span id="cDone"></span></h2><input class="srch" id="dSearch" type="search" placeholder="Search completed tasks, names or notes" hidden><div class="list" id="doneList"><div class="empty">Loading…</div></div></section>
 </main>
 
 <style>
@@ -247,6 +247,27 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .us div{flex:1;min-width:150px}.us b{display:block}.us small{color:var(--mut);overflow-wrap:anywhere}
 .wide{width:100%;margin-top:20px}
 .meb{height:44px;padding:0 14px;border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:10px;font-weight:600;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+<div class="ov" id="edOv" hidden><form class="md" id="ed" role="dialog" aria-modal="true" aria-labelledby="edT" novalidate>
+  <h3 id="edT">Edit task</h3>
+  <label for="eTitle">Task</label><input id="eTitle" maxlength="200">
+  <div class="egrid">
+    <div><label for="eWho">Assigned to</label><select id="eWho"></select></div>
+    <div><label for="eDue">Due date</label><input id="eDue" type="date"></div>
+    <div><label for="eHrs">Time limit</label><select id="eHrs"><option value="">No time limit</option><option value="0.5">30 mins</option><option value="1">1 hour</option><option value="2">2 hours</option><option value="3">3 hours</option><option value="4">4 hours</option><option value="6">6 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select></div>
+    <div><label for="eRep">Repeat</label><select id="eRep"><option value="">Doesn't repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option></select></div>
+  </div>
+  <label class="chk"><input type="checkbox" id="eUrg"> ⚑ Urgent</label>
+  <p class="hintx">The time limit counts from when the task was added (repeating tasks: from 8am on the day they're due).</p>
+  <div class="err" id="edErr"></div>
+  <div class="btns"><button type="button" class="ghost" id="edCancel">Cancel</button><button class="go">Save changes</button></div>
+</form></div>
+<style>
+.egrid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.md select{width:100%;height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 10px;font-size:16px}
+.md .chk{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}.md .chk input{width:20px;height:20px}
+.hintx{font-size:13px!important;margin-top:10px!important}
+.srch{display:block;width:calc(100% - 24px);margin:12px;height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
 </style>
 <div class="ov" id="ov" hidden><form class="md" id="md" role="dialog" aria-modal="true" aria-labelledby="mdT" novalidate>
   <h3 id="mdT">Complete task</h3><p id="mdTask"></p>

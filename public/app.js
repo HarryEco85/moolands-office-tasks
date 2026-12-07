@@ -3,10 +3,11 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
 const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
 let view = (() => { try { return localStorage.getItem('mt-view') || 'today' } catch (e) { return 'today' } })();
-let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = 'all', urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
+let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = null, urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
 
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
 const ago = t => { if (!t) return ''; const s = (Date.now() - t) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) };
+const dueLabel = (d, td) => { if (d === td) return 'Due today'; const tm = new Date(); tm.setDate(tm.getDate() + 1); const tms = tm.getFullYear() + '-' + String(tm.getMonth() + 1).padStart(2, '0') + '-' + String(tm.getDate()).padStart(2, '0'); if (d === tms) return 'Due tomorrow'; return (d < td ? 'Overdue · ' : 'Due ') + dueTxt(d) };
 const dueTxt = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) };
 const colorOf = n => (people.find(p => p.name === n) || {}).color || '#9a948b';
 const note = t => { $('note').hidden = !t; $('note').textContent = t || '' };
@@ -36,7 +37,7 @@ function apply(d) {
 async function refresh() { try { apply(await api('state')); note('') } catch (e) { if (e.message !== 'signed-out') note("Can't reach the board right now — retrying.") } }
 async function op(body) { try { apply(await api('op', { method: 'POST', body })); note('') } catch (e) { if (e.message !== 'signed-out') note(e.message) } }
 let tick = null;
-function startPolling() { clearInterval(pollT); pollT = setInterval(() => { if (!document.hidden) refresh() }, 8000); clearInterval(tick); tick = setInterval(() => { if (!document.hidden && loaded && $('ov').hidden) render() }, 60000) }
+function startPolling() { clearInterval(pollT); pollT = setInterval(() => { if (!document.hidden) refresh() }, 8000); clearInterval(tick); tick = setInterval(() => { if (!document.hidden && loaded && $('ov').hidden && $('edOv').hidden) render() }, 60000) }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) refresh() });
 
 /* ---------- auth screens ---------- */
@@ -84,7 +85,13 @@ $('authForm').addEventListener('submit', async e => {
 async function enterApp() {
   $('auth').hidden = true; $('app').hidden = false; lastJson = '';
   await refresh(); if (!me) return;
-  $('bellBtn').hidden = false; setupPush(); $('acctBtn').textContent = me.name || 'Account';
+  $('bellBtn').hidden = false; setupPush();
+  if (filter === null) {
+    let saved = null; try { saved = localStorage.getItem('mt-filter') } catch (e) { }
+    const mine = (people.find(p => p.name.toLowerCase() === (me.name || '').toLowerCase()) || {}).name;
+    filter = saved !== null && (saved === 'all' || saved === '' || people.some(p => p.name === saved)) ? saved : (mine || 'all');
+    render();
+  } $('acctBtn').textContent = me.name || 'Account';
   $('adminSec').hidden = !me.admin;
   $('acctWho').innerHTML = `${esc(me.name)}<small>${esc(me.email)}${me.admin ? ' · admin' : ''}</small>`;
   if (me.admin) api('digest-key').then(d => { $('dKey').textContent = d.key }).catch(() => { });
@@ -122,9 +129,12 @@ function render() {
     people.map(p => `<button class="chip" data-f="${esc(p.name)}" aria-pressed="${filter === p.name}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)} <small>${cnt(p.name)}</small></button>`).join('') +
     (active.some(t => !t.assignee) ? `<button class="chip" data-f="" aria-pressed="${filter === ''}">Unassigned <small>${cnt('')}</small></button>` : '') +
     `<button class="chip team" id="teamBtn">Edit team</button>`;
-  const f = t => filter === 'all' || (t.assignee || '') === filter;
+  const f = t => filter === null || filter === 'all' || (t.assignee || '') === filter;
   const srt = (a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || (dueAt(a) - dueAt(b) || 0) || (b.createdAt || 0) - (a.createdAt || 0);
-  const o = todo.filter(f).sort(srt), p = prog.filter(f).sort(srt), d = done.filter(f).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  $('dSearch').hidden = view !== 'done';
+  const q = view === 'done' ? $('dSearch').value.trim().toLowerCase() : '';
+  const match = t => !q || [t.title, t.assignee, t.doneName, t.doneNote, t.createdBy, ...(Array.isArray(t.notes) ? t.notes.map(n => n.text + ' ' + n.name) : [])].join(' ').toLowerCase().includes(q);
+  const o = todo.filter(f).sort(srt), p = prog.filter(f).sort(srt), d = done.filter(f).filter(match).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
   $('cOpen').textContent = o.length; $('cProg').textContent = p.length; $('cDone').textContent = d.length;
   const opts = a => '<option value="">Unassigned</option>' + people.map(q => `<option${q.name === a ? ' selected' : ''}>${esc(q.name)}</option>`).join('');
   const whoTag = a => a ? `<span class="who"><span class="dot" style="background:${esc(colorOf(a))}"></span>${esc(a)}</span>` : '<span>Unassigned</span>';
@@ -133,12 +143,14 @@ function render() {
     if (st(t) === 'done' && t.doneNote) l.push(`<li class="cn">${esc(t.doneNote)}<small>Completion note · ${esc(t.doneName || '')}</small></li>`);
     return l.length ? `<ul class="notes">${l.join('')}</ul>` : ''
   };
+  const canDel = t => me && (me.admin || (t.createdBy || '').toLowerCase() === (me.name || '').toLowerCase());
   const row = t => {
     const s = st(t), dn = s === 'done';
     const meta = dn ? `${whoTag(t.assignee)}<span class="cb">✓ Completed by ${esc(t.doneName || '')}</span>${t.deadline && t.doneAt ? (t.doneAt <= t.deadline ? `<span class="ok">On time (${hl(t.hours)})</span>` : `<span class="late">Late by ${dur(t.doneAt - t.deadline)}</span>`) : ''}<span>${esc(ago(t.doneAt))}</span>`
-      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${t.deadline && t.due && t.due > td ? `<span class="tl">⏱ ${hl(t.hours)} limit</span>` : t.deadline ? (() => { const left = t.deadline - Date.now(); return `<span class="tl ${left < 0 ? 'over' : left < 3600e3 ? 'soon' : ''}">⏱ ${left < 0 ? 'Overdue by ' + dur(left) : dur(left) + ' left'} <small style="font-weight:400">(of ${hl(t.hours)})</small></span>` })() : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${t.due < td ? 'Overdue · ' : 'Due '}${esc(dueTxt(t.due))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
-    const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button><button class="x" data-a="del" aria-label="Delete">✕</button>`
-      : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button><button class="x" data-a="del" aria-label="Delete">✕</button>`;
+      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${t.deadline && t.due && t.due > td ? `<span class="tl">⏱ ${hl(t.hours)} limit</span>` : t.deadline ? (() => { const left = t.deadline - Date.now(); return `<span class="tl ${left < 0 ? 'over' : left < 3600e3 ? 'soon' : ''}">⏱ ${left < 0 ? 'Overdue by ' + dur(left) : dur(left) + ' left'} <small style="font-weight:400">(of ${hl(t.hours)})</small></span>` })() : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${esc(dueLabel(t.due, td))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
+    const del = canDel(t) ? `<button class="x" data-a="del" aria-label="Delete" title="Delete">✕</button>` : '';
+    const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button>${del}`
+      : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><button class="mv" data-a="edit">✎ Edit</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button>${del}`;
     return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}" data-id="${esc(t.id)}" draggable="true">
     <button class="tick" data-a="${dn ? 'reopen' : 'done'}" aria-label="${dn ? 'Reopen' : 'Mark complete'}"></button>
     <div><div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
@@ -183,6 +195,25 @@ $('md').addEventListener('submit', e => {
   if (mode === 'done') op({ op: 'complete', id: t.id, name, note: text }); else op({ op: 'note', id: t.id, name, text });
 });
 
+let edTask = null;
+function openEdit(t) {
+  edTask = t;
+  $('eTitle').value = t.title; $('eDue').value = t.due || ''; $('eRep').value = t.repeat || ''; $('eUrg').checked = !!t.urgent;
+  $('eWho').innerHTML = '<option value="">Unassigned</option>' + people.map(p => `<option>${esc(p.name)}</option>`).join(''); $('eWho').value = t.assignee || '';
+  const h = String(t.hours || ''); $('eHrs').value = [...$('eHrs').options].some(o => o.value === h) ? h : '';
+  $('edErr').textContent = ''; $('edOv').hidden = false; setTimeout(() => $('eTitle').focus(), 30);
+}
+const closeEdit = () => { $('edOv').hidden = true; edTask = null };
+$('edCancel').onclick = closeEdit;
+$('edOv').addEventListener('click', e => { if (e.target === $('edOv')) closeEdit() });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('edOv').hidden) closeEdit() });
+$('ed').addEventListener('submit', e => {
+  e.preventDefault(); if (!edTask) return;
+  const title = $('eTitle').value.trim(); if (!title) { $('edErr').textContent = 'The task needs a title.'; return $('eTitle').focus() }
+  const body = { op: 'edit', id: edTask.id, title, assignee: $('eWho').value, due: $('eDue').value || '', hours: Number($('eHrs').value) || 0, repeat: $('eRep').value, urgent: $('eUrg').checked };
+  closeEdit(); op(body);
+});
+$('dSearch').addEventListener('input', () => render());
 function moveTo(t, col) {
   const s = st(t); if (s === col) return;
   if (col === 'done') return openModal('done', t);
@@ -199,7 +230,7 @@ $('addForm').addEventListener('submit', e => {
 });
 const savePeople = list => op({ op: 'people', people: list });
 document.addEventListener('click', e => {
-  const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; render(); return }
+  const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; try { localStorage.setItem('mt-filter', filter) } catch (x) { } render(); return }
   const vb = e.target.closest('[data-view]'); if (vb) { view = vb.dataset.view; try { localStorage.setItem('mt-view', view) } catch (x) { } render(); return }
   if (e.target.closest('#teamBtn')) { $('teamDrawer').classList.add('on'); return }
   if (e.target.closest('#acctBtn')) { $('acctDrawer').classList.add('on'); if (me && me.admin) loadUsers(); return }
@@ -211,6 +242,7 @@ document.addEventListener('click', e => {
   const id = b.closest('.row').dataset.id, t = tasks.find(x => x.id === id); if (!t) return; const a = b.dataset.a;
   if (a === 'done') openModal('done', t);
   if (a === 'note') openModal('note', t);
+  if (a === 'edit') openEdit(t);
   if (a === 'start') moveTo(t, 'progress');
   if (a === 'back' || a === 'reopen') moveTo(t, 'open');
   if (a === 'flag') op({ op: 'update', id, urgent: !t.urgent });
