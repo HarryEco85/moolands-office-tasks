@@ -47,7 +47,7 @@ function showAuth(mode, token) {
   const M = {
     login: ['Sign in', 'Office tasks for the Moolands team.', 'Sign in', 'Password'],
     setup: ['First-time setup', 'Create the admin login. You can add staff once you\'re in.', 'Create admin login', 'Choose a password'],
-    forgot: ['Forgot password', 'Staff: ask Harry to reset it from his Account page. Harry: enter the reset code you saved in Cloudflare and choose a new password.', 'Reset admin password', 'New password'],
+    forgot: ['Forgot password', 'Staff: you don\'t need anything on this page — ask Harry and he\'ll send you a new temporary password. This page is only for Harry\'s own admin login.', 'Reset admin password', 'New admin password'],
   }[mode];
   $('aT').textContent = M[0]; $('aP').textContent = M[1]; $('aGo').textContent = M[2]; $('aPassL').textContent = M[3];
   $('fName').hidden = mode !== 'setup';
@@ -252,7 +252,7 @@ $('addUser').addEventListener('submit', async e => {
   e.preventDefault(); const name = $('uName').value.trim(), email = $('uEmail').value.trim(), password = $('uPass').value.trim();
   try {
     await api('users', { method: 'POST', body: { name, email, password } });
-    msg('uMsg', `Login created. Give ${name}: ${email} / ${password} — they can change the password under Account.`, true);
+    msg('uMsg', `Login created for ${name}. Email: ${email}   Password: ${password}`, true);
     $('uName').value = ''; $('uEmail').value = ''; $('uPass').value = ''; loadUsers(); refresh();
   } catch (x) { msg('uMsg', x.message) }
 });

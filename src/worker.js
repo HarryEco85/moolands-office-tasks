@@ -149,7 +149,8 @@ export class Board extends DurableObject {
         const f = this.sql.exec("SELECT n, until FROM fails WHERE email = ?", email).toArray()[0];
         if (f && f.until > now) return json({ error: "Too many wrong attempts. Try again in 10 minutes." }, 429);
         const u = this.sql.exec("SELECT * FROM users WHERE email = ?", email).toArray()[0];
-        const ok = u && safeEq((await hashPw(pw, u.salt)).hash, u.hash);
+        let ok = u && safeEq((await hashPw(pw, u.salt)).hash, u.hash);
+        if (u && !ok && pw.trim() !== pw) ok = safeEq((await hashPw(pw.trim(), u.salt)).hash, u.hash); // forgive copy-paste spaces
         if (!ok) {
           const n = (f ? f.n : 0) + 1;
           this.sql.exec("INSERT OR REPLACE INTO fails (email, n, until) VALUES (?, ?, ?)", email, n >= 5 ? 0 : n, n >= 5 ? now + 600_000 : 0);
@@ -298,6 +299,8 @@ export class Board extends DurableObject {
           const { salt, hash } = await hashPw(pw);
           this.sql.exec("UPDATE users SET salt = ?, hash = ? WHERE id = ?", salt, hash, id);
           this.sql.exec("DELETE FROM sessions WHERE uid = ?", id);
+          const tu = this.sql.exec("SELECT email FROM users WHERE id = ?", id).toArray()[0];
+          if (tu) this.sql.exec("DELETE FROM fails WHERE email = ?", tu.email);
           return json({ ok: true });
         }
         if (method === "DELETE" && id) {
