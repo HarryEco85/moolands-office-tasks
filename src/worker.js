@@ -39,6 +39,15 @@ function nextDue(due, rep) {
   return fmt(d);
 }
 
+// UTC ms for a given London date (YYYY-MM-DD) at a given hour, DST-aware
+function londonAt(dateStr, hour) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  let t = Date.UTC(y, m - 1, d, hour);
+  const h = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "numeric", hourCycle: "h23" }).format(new Date(t)));
+  return t - ((h - hour + 24) % 24) * 3600e3;
+}
+const WORKDAY_START = 8; // a repeating task's time limit counts from 8am on the day it's due
+
 export class Board extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -116,6 +125,15 @@ export class Board extends DurableObject {
   }
   stateFor(me) {
     const b = this.board();
+    let fixed = false;
+    const td = today();
+    for (const t of Object.values(b.tasks)) {
+      if (t.status !== "done" && t.repeat && t.hours && t.due && t.due > td) {
+        const want = londonAt(t.due, WORKDAY_START) + t.hours * 3600e3;
+        if (t.deadline !== want) { t.deadline = want; fixed = true; }
+      }
+    }
+    if (fixed) this.save(b);
     return { tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), me: this.userOut(me) };
   }
 
@@ -260,7 +278,7 @@ export class Board extends DurableObject {
             this.queuePush(me.id, { title: "✓ Completed: " + t.title, body: `By ${name}` + (note ? ` — ${note}` : ""), tag: "done-" + t.id });
             if (REP.includes(t.repeat)) {
               const n = { id: uid(), title: t.title, assignee: t.assignee || "", due: nextDue(t.due, t.repeat), urgent: !!t.urgent, repeat: t.repeat, status: "open", notes: [], createdAt: now, createdBy: t.createdBy || "" };
-              n.hours = hrs(t.hours); n.deadline = n.hours ? now + n.hours * 3600e3 : 0;
+              n.hours = hrs(t.hours); n.deadline = n.hours ? londonAt(n.due, WORKDAY_START) + n.hours * 3600e3 : 0;
               B.tasks[n.id] = n;
             }
           } else if (op === "note") {
