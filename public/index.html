@@ -95,7 +95,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 
 <style>
 .add{display:grid;grid-template-columns:minmax(0,1fr) 140px 150px 140px 140px auto auto;gap:8px;background:var(--pan);border:1px solid var(--line);border-radius:12px;padding:10px}
-.add input,.add select,.row select{height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
+.add input,.add select,.row select,.li select{height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
 .flagtog{height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-weight:600;white-space:nowrap}
 .flagtog[aria-pressed=true]{background:var(--brick);border-color:var(--brick);color:#fff}
 .go{height:44px;border:0;border-radius:8px;background:var(--gr);color:var(--on);font-weight:700;padding:0 20px}
@@ -172,11 +172,32 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .empty{padding:28px 16px;color:var(--mut);text-align:center;font-size:15px}
 .more{width:100%;height:44px;border:0;border-top:1px solid var(--line);background:var(--soft);font-weight:600}
 </style>
-<main class="board">
-  <section class="col" data-col="open"><h2>To do <span id="cOpen"></span></h2><div class="list" id="openList"><div class="empty">Loading…</div></div></section>
-  <section class="col prog" data-col="progress"><h2>In progress <span id="cProg"></span></h2><div class="list" id="progList"><div class="empty">Loading…</div></div></section>
-  <section class="col" data-col="done"><h2>Completed <span id="cDone"></span></h2><input class="srch" id="dSearch" type="search" placeholder="Search completed tasks, names or notes" hidden><div class="list" id="doneList"><div class="empty">Loading…</div></div></section>
-</main>
+<style>
+.plist{background:var(--pan);border:1px solid var(--line);border-radius:12px;overflow:hidden;max-width:1000px}
+.sh{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:14px;padding:9px 14px;background:var(--soft);border-bottom:1px solid var(--line)}
+.sh span{color:var(--mut);font-weight:600}.sh.r{color:var(--brick)}.sh.y{color:#8a5d00}.sh.g{color:var(--grd)}
+.li{display:grid;grid-template-columns:44px minmax(0,1fr);border-bottom:2px solid var(--gr);background:var(--pan)}
+.li:last-child{border-bottom:0}
+.li .tick{margin:0;align-self:start;margin-top:4px}
+.lm{all:unset;box-sizing:border-box;cursor:pointer;display:block;padding:10px 12px 10px 0;min-width:0}
+.lm:focus-visible{outline:2px solid var(--grd)}
+.l1{display:flex;align-items:center;gap:6px;min-width:0}
+.l1 .tt{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.li.open .l1 .tt{white-space:normal;overflow-wrap:anywhere}
+.l1 .odb{margin:0;flex:none;font-size:11px;padding:2px 6px}
+.l1 .uf{color:var(--brick);font-weight:800;flex:none}
+.ip{font-size:11px;background:#fff3d6;color:#7a5200;padding:2px 6px;border-radius:5px;font-weight:700;flex:none}
+.l2{display:flex;gap:2px 12px;flex-wrap:wrap;font-size:13px;color:var(--mut);margin-top:2px}
+.l2 .who{display:inline-flex;align-items:center;gap:5px;color:var(--ink);font-weight:600}
+.l2 .late{color:var(--brick);font-weight:700}
+.li.done .tt{text-decoration:line-through;color:var(--mut);font-weight:500}
+.li.ovd{background:#fdecea;box-shadow:inset 6px 0 var(--brick)}
+.li.open{background:var(--soft)}.li.ovd.open{background:#fbe0dc}
+.ld{grid-column:2;padding:0 12px 12px 0}
+.ld .meta{margin-top:0}
+@media(min-width:900px){.lm{display:flex;align-items:center;gap:16px}.l1{flex:1}.l2{margin:0;flex:none;justify-content:flex-end;max-width:45%}}
+</style>
+<main class="plist"><input class="srch" id="dSearch" type="search" placeholder="Search completed tasks, names or notes" hidden><div id="list"><div class="empty">Loading…</div></div></main>
 
 <style>
 .drawer{position:fixed;inset:0 0 0 auto;width:min(420px,100%);background:var(--pan);border-left:1px solid var(--line);box-shadow:-12px 0 40px rgba(0,0,0,.15);transform:translateX(105%);transition:transform .2s;z-index:5;display:flex;flex-direction:column}
@@ -269,6 +290,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .md select{width:100%;height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 10px;font-size:16px}
 .md .chk{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}.md .chk input{width:20px;height:20px}
 .hintx{font-size:13px!important;margin-top:10px!important}
+.srch[hidden]{display:none}
 .srch{display:block;width:calc(100% - 24px);margin:12px;height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
 </style>
 <div class="ov" id="ov" hidden><form class="md" id="md" role="dialog" aria-modal="true" aria-labelledby="mdT" novalidate>
