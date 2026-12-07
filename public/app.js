@@ -16,6 +16,15 @@ const setSeen = v => { try { localStorage.setItem('mt-seen', String(v)) } catch 
 const dur = ms => { const m = Math.max(1, Math.round(Math.abs(ms) / 60000)); if (m < 60) return m + 'm'; const h = Math.floor(m / 60), mm = m % 60; if (h < 48) return h + 'h' + (mm ? ' ' + mm + 'm' : ''); return Math.round(h / 24) + ' days' };
 const hl = h => h < 1 ? Math.round(h * 60) + 'm' : h + 'h';
 const dueAt = t => { const v = Math.min(t.deadline || Infinity, t.due ? new Date(t.due + 'T23:59:59').getTime() : Infinity); return v === Infinity ? new Date(today() + 'T23:59:59').getTime() : v };
+const isOver = t => {
+  if (t.status === 'done') return false;
+  const td = today();
+  if (t.due && t.due > td) return false;
+  if (t.deadline && t.deadline < Date.now()) return true;
+  if (t.due && t.due < td) return true;
+  if (!t.due && !t.deadline && t.createdAt) { const c = new Date(t.createdAt); const cs = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0'); return cs < td }
+  return false;
+};
 const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progress' : 'open';
 
 /* ---------- API ---------- */
@@ -130,7 +139,7 @@ function render() {
     (active.some(t => !t.assignee) ? `<button class="chip" data-f="" aria-pressed="${filter === ''}">Unassigned <small>${cnt('')}</small></button>` : '') +
     `<button class="chip team" id="teamBtn">Edit team</button>`;
   const f = t => filter === null || filter === 'all' || (t.assignee || '') === filter;
-  const srt = (a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || (dueAt(a) - dueAt(b) || 0) || (b.createdAt || 0) - (a.createdAt || 0);
+  const srt = (a, b) => (isOver(b) ? 1 : 0) - (isOver(a) ? 1 : 0) || (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || (dueAt(a) - dueAt(b) || 0) || (b.createdAt || 0) - (a.createdAt || 0);
   $('dSearch').hidden = view !== 'done';
   const q = view === 'done' ? $('dSearch').value.trim().toLowerCase() : '';
   const match = t => !q || [t.title, t.assignee, t.doneName, t.doneNote, t.createdBy, ...(Array.isArray(t.notes) ? t.notes.map(n => n.text + ' ' + n.name) : [])].join(' ').toLowerCase().includes(q);
@@ -151,9 +160,10 @@ function render() {
     const del = canDel(t) ? `<button class="x" data-a="del" aria-label="Delete" title="Delete">✕</button>` : '';
     const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button>${del}`
       : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><button class="mv" data-a="edit">✎ Edit</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button>${del}`;
-    return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}" data-id="${esc(t.id)}" draggable="true">
+    const ov = !dn && isOver(t);
+    return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}${ov ? ' ovd' : ''}" data-id="${esc(t.id)}" draggable="true">
     <button class="tick" data-a="${dn ? 'reopen' : 'done'}" aria-label="${dn ? 'Reopen' : 'Mark complete'}"></button>
-    <div><div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
+    <div>${ov ? '<span class="odb">⚠ OVERDUE</span>' : ''}<div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
   };
   const L = '<div class="empty">Loading…</div>';
   $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : `<div class="empty">${view === 'today' ? 'Nothing due today. Nice.' : 'Nothing to do here. Nice.'}</div>`;

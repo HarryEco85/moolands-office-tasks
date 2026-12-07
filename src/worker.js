@@ -253,11 +253,13 @@ export class Board extends DurableObject {
           const list = Object.values(B.tasks)
             .filter((t) => t.status !== "done" && (t.status === "progress" || !t.due || t.due <= td || (t.deadline && t.deadline <= endToday)))
             .map((t) => {
-              const over = (t.deadline && t.deadline < now) || (t.due && t.due < td);
+              const createdDay = new Date(t.createdAt || now).toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+              const over = (t.deadline && t.deadline < now) || (t.due && t.due < td) || (!t.due && !t.deadline && createdDay < td);
               const lastNote = Array.isArray(t.notes) && t.notes.length ? t.notes[t.notes.length - 1] : null;
               let timing = "";
               if (t.deadline) { const m = Math.round(Math.abs(t.deadline - now) / 60000); const txt = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m"; timing = t.deadline < now ? "overdue by " + txt : txt + " left"; }
               else if (t.due) timing = t.due < td ? "overdue (was due " + fmtD(t.due) + ")" : "due today";
+              if (!timing && over) timing = "carried over from " + fmtD(createdDay);
               return { title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", urgent: !!t.urgent, overdue: !!over, timing, addedBy: t.createdBy || "", lastNote: lastNote ? `${lastNote.name}: ${lastNote.text}` : "" };
             })
             .sort((a, b) => (b.overdue - a.overdue) || (b.urgent - a.urgent) || a.assignedTo.localeCompare(b.assignedTo));
