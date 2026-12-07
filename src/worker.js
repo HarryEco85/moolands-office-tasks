@@ -246,6 +246,23 @@ export class Board extends DurableObject {
       if (path === "digest" && method === "GET") {
         const given = url.searchParams.get("key") || "";
         if (!this.users().length || !safeEq(given, this.digestKey())) return json({ error: "Forbidden" }, 403);
+        if (url.searchParams.get("outstanding")) {
+          const B = this.board(), now = Date.now(), td = today();
+          const endToday = londonAt(td, 23) + 59 * 60e3;
+          const fmtD = (d) => d.split("-").reverse().join("/");
+          const list = Object.values(B.tasks)
+            .filter((t) => t.status !== "done" && (t.status === "progress" || !t.due || t.due <= td || (t.deadline && t.deadline <= endToday)))
+            .map((t) => {
+              const over = (t.deadline && t.deadline < now) || (t.due && t.due < td);
+              const lastNote = Array.isArray(t.notes) && t.notes.length ? t.notes[t.notes.length - 1] : null;
+              let timing = "";
+              if (t.deadline) { const m = Math.round(Math.abs(t.deadline - now) / 60000); const txt = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m"; timing = t.deadline < now ? "overdue by " + txt : txt + " left"; }
+              else if (t.due) timing = t.due < td ? "overdue (was due " + fmtD(t.due) + ")" : "due today";
+              return { title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", urgent: !!t.urgent, overdue: !!over, timing, addedBy: t.createdBy || "", lastNote: lastNote ? `${lastNote.name}: ${lastNote.text}` : "" };
+            })
+            .sort((a, b) => (b.overdue - a.overdue) || (b.urgent - a.urgent) || a.assignedTo.localeCompare(b.assignedTo));
+          return json({ date: td, count: list.length, overdueCount: list.filter((t) => t.overdue).length, outstanding: list });
+        }
         if (url.searchParams.get("weekly")) {
           const B = this.board(), now = Date.now(), from = now - 7 * 864e5;
           const done = Object.values(B.tasks).filter((t) => t.status === "done" && t.doneAt >= from);
