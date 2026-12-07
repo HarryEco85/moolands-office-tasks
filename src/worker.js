@@ -261,6 +261,13 @@ export class Board extends DurableObject {
               return { title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", urgent: !!t.urgent, overdue: !!over, timing, addedBy: t.createdBy || "", lastNote: lastNote ? `${lastNote.name}: ${lastNote.text}` : "" };
             })
             .sort((a, b) => (b.overdue - a.overdue) || (b.urgent - a.urgent) || a.assignedTo.localeCompare(b.assignedTo));
+          if (url.searchParams.get("format") === "text") {
+            const per = 6, pages = Math.max(1, Math.ceil(list.length / per)), pg = Math.min(pages, Math.max(1, Number(url.searchParams.get("page") || 1)));
+            const clean = (v) => String(v || "").replace(/[\r\n|]+/g, " ").trim().slice(0, 160);
+            const lines = list.slice((pg - 1) * per, pg * per).map((t, i) => `${(pg - 1) * per + i + 1}. ${t.urgent ? "URGENT " : ""}${clean(t.title)} | ${clean(t.assignedTo)} | ${t.status} | ${t.overdue ? "OVERDUE " : ""}${clean(t.timing) || "-"} | ${clean(t.lastNote) || "-"}`);
+            const head = `OUTSTANDING TASKS ${td} | TOTAL ${list.length} | OVERDUE ${list.filter((t) => t.overdue).length} | PAGE ${pg} OF ${pages}`;
+            return new Response([head, ...lines, "END OF PAGE"].join("\n") + "\n", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+          }
           return json({ date: td, count: list.length, overdueCount: list.filter((t) => t.overdue).length, outstanding: list });
         }
         if (url.searchParams.get("weekly")) {
