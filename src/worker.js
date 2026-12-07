@@ -262,9 +262,18 @@ export class Board extends DurableObject {
             })
             .sort((a, b) => (b.overdue - a.overdue) || (b.urgent - a.urgent) || a.assignedTo.localeCompare(b.assignedTo));
           if (url.searchParams.get("format") === "text") {
-            const per = 6, pages = Math.max(1, Math.ceil(list.length / per)), pg = Math.min(pages, Math.max(1, Number(url.searchParams.get("page") || 1)));
+            const per = 5, pages = Math.max(1, Math.ceil(list.length / per)), pg = Math.min(pages, Math.max(1, Number(url.searchParams.get("page") || 1)));
             const clean = (v) => String(v || "").replace(/[\r\n|]+/g, " ").trim().slice(0, 160);
-            const lines = list.slice((pg - 1) * per, pg * per).map((t, i) => `${(pg - 1) * per + i + 1}. ${t.urgent ? "URGENT " : ""}${clean(t.title)} | ${clean(t.assignedTo)} | ${t.status} | ${t.overdue ? "OVERDUE " : ""}${clean(t.timing) || "-"} | ${clean(t.lastNote) || "-"}`);
+            // Short lines (under ~100 chars) so the page reader will copy them word for word
+            const cut = (v, n) => { v = clean(v); return v.length > n ? v.slice(0, n - 1) + "…" : v; };
+            const lines = list.slice((pg - 1) * per, pg * per).flatMap((t, i) => {
+              const n = (pg - 1) * per + i + 1;
+              return [
+                `TASK ${n}: ${t.urgent ? "URGENT " : ""}${cut(t.title, 80)}`,
+                `TASK ${n} WHO: ${cut(t.assignedTo, 30)} | ${t.status} | ${t.overdue ? "OVERDUE " : ""}${cut(t.timing, 30) || "-"}`,
+                `TASK ${n} NOTE: ${cut(t.lastNote, 80) || "-"}`,
+              ];
+            });
             const head = `OUTSTANDING TASKS ${td} | TOTAL ${list.length} | OVERDUE ${list.filter((t) => t.overdue).length} | PAGE ${pg} OF ${pages}`;
             return new Response([head, ...lines, "END OF PAGE"].join("\n") + "\n", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
           }
