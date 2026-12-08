@@ -20,8 +20,8 @@ const dueAt = t => { const v = Math.min(t.deadline || Infinity, t.due ? new Date
 const isOver = t => {
   if (t.status === 'done') return false;
   const td = today();
+  if (t.deadline) return !(t.repeat && t.due && t.due > td) && t.deadline < Date.now(); // a time limit always decides
   if (t.due && t.due > td) return false;
-  if (t.deadline && t.deadline < Date.now()) return true;
   if (t.due && t.due < td) return true;
   if (!t.due && !t.deadline && t.createdAt) { const c = new Date(t.createdAt); const cs = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0'); return cs < td }
   return false;
@@ -162,7 +162,7 @@ function render() {
   const row = t => {
     const s = st(t), dn = s === 'done';
     const meta = dn ? `${whoTag(t.assignee)}<span class="cb">✓ Completed by ${esc(t.doneName || '')}</span>${t.deadline && t.doneAt ? (t.doneAt <= t.deadline ? `<span class="ok">On time (${hl(t.hours)})</span>` : `<span class="late">Late by ${dur(t.doneAt - t.deadline)}</span>`) : ''}<span>${esc(ago(t.doneAt))}</span>`
-      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${t.deadline && t.due && t.due > td ? `<span class="tl">⏱ ${hl(t.hours)} limit</span>` : t.deadline ? (() => { const left = t.deadline - Date.now(); return `<span class="tl ${left < 0 ? 'over' : left < 3600e3 ? 'soon' : ''}">⏱ ${left < 0 ? 'Overdue by ' + dur(left) : dur(left) + ' left'} <small style="font-weight:400">(of ${hl(t.hours)})</small></span>` })() : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? `<span class="${t.due < td ? 'late' : ''}">${esc(dueLabel(t.due, td))}</span>` : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
+      : `${whoTag(t.assignee)}${t.urgent ? '<span class="uf">⚑ Urgent</span>' : ''}${t.deadline && t.due && t.due > td ? `<span class="tl">⏱ ${hl(t.hours)} limit</span>` : t.deadline ? (() => { const left = t.deadline - Date.now(); return `<span class="tl ${left < 0 ? 'over' : left < 3600e3 ? 'soon' : ''}">⏱ ${left < 0 ? 'Overdue by ' + dur(left) : dur(left) + ' left'} <small style="font-weight:400">(of ${hl(t.hours)})</small></span>` })() : ''}${REP[t.repeat] ? `<span class="rp">↻ ${REP[t.repeat]}</span>` : ''}${t.due ? (t.deadline ? `<span>Dated ${esc(dueTxt(t.due))}</span>` : `<span class="${t.due < td ? 'late' : ''}">${esc(dueLabel(t.due, td))}</span>`) : ''}<span>${s === 'progress' && t.startedAt ? 'Started by ' + esc(t.startedBy || '') + ' · ' + esc(ago(t.startedAt)) : 'Added by ' + esc(t.createdBy || 'someone') + ' · ' + esc(ago(t.createdAt))}</span>`;
     const del = canDel(t) ? `<button class="x" data-a="del" aria-label="Delete" title="Delete">✕</button>` : '';
     const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button>${del}`
       : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><button class="mv" data-a="edit">✎ Edit</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button>${del}`;

@@ -254,7 +254,7 @@ export class Board extends DurableObject {
             .filter((t) => t.status !== "done" && (t.status === "progress" || !t.due || t.due <= td || (t.deadline && t.deadline <= endToday)))
             .map((t) => {
               const createdDay = new Date(t.createdAt || now).toLocaleDateString("en-CA", { timeZone: "Europe/London" });
-              const over = (t.deadline && t.deadline < now) || (t.due && t.due < td) || (!t.due && !t.deadline && createdDay < td);
+              const over = t.deadline ? t.deadline < now : ((t.due && t.due < td) || (!t.due && createdDay < td));
               const lastNote = Array.isArray(t.notes) && t.notes.length ? t.notes[t.notes.length - 1] : null;
               let timing = "";
               if (t.deadline) { const m = Math.round(Math.abs(t.deadline - now) / 60000); const txt = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m"; timing = t.deadline < now ? "overdue by " + txt : txt + " left"; }
@@ -291,7 +291,7 @@ export class Board extends DurableObject {
             if (!t.deadline) per[k].noLimit++; else if (t.doneAt <= t.deadline) per[k].onTime++; else per[k].late++;
           }
           const open = Object.values(B.tasks).filter((t) => t.status !== "done");
-          const overdue = open.filter((t) => (t.deadline && t.deadline < now) || (t.due && t.due < today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", addedBy: t.createdBy, added: new Date(t.createdAt).toISOString() }));
+          const overdue = open.filter((t) => t.deadline ? t.deadline < now : (t.due && t.due < today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", addedBy: t.createdBy, added: new Date(t.createdAt).toISOString() }));
           const olderThanWeek = open.filter((t) => t.createdAt < from && !(t.due && t.due > today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", added: new Date(t.createdAt).toISOString() }));
           const timed = done.filter((t) => t.deadline);
           return json({ period: { from: new Date(from).toISOString(), to: new Date(now).toISOString() }, totalCompleted: done.length, onTimeRate: timed.length ? Math.round(100 * timed.filter((t) => t.doneAt <= t.deadline).length / timed.length) : null, perPerson: per, stillOpen: open.length, overdueNow: overdue, openForOverAWeek: olderThanWeek });
