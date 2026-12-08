@@ -6,5 +6,7 @@
   "durable_objects": { "bindings": [{ "name": "BOARD", "class_name": "Board" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }],
   "vars": { "ADMIN_EMAIL": "harry.economou@moolands.com" },
+  "d1_databases": [{ "binding": "SNAP", "database_name": "moolands-office-tasks-snapshot", "database_id": "bad1a784-24b5-4bb3-a07a-7636e20b5f49" }],
+  "triggers": { "crons": ["*/10 6-19 * * *"] },
   "observability": { "enabled": true }
 }

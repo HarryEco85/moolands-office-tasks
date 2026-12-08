@@ -117,6 +117,35 @@ export class Board extends DurableObject {
     const next = Object.values(this.board().tasks).filter((t) => t.status !== "done" && t.deadline && !t.overdueSent).map((t) => t.deadline).reduce((m, d) => Math.min(m, d), Infinity);
     if (next !== Infinity) await this.ctx.storage.setAlarm(Math.max(next + 5000, now + 1000));
   }
+  // Copy the board into D1 so scheduled jobs can read it with a plain SQL query
+  async writeSnapshot() {
+    if (!this.env.SNAP) return;
+    const B = this.board(), now = Date.now(), td = today();
+    const endToday = londonAt(td, 23) + 59 * 60e3;
+    const fmtD = (d) => d.split("-").reverse().join("/");
+    const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
+    const keep = Object.values(B.tasks).filter((t) => t.status !== "done" || (t.doneAt && t.doneAt > now - 14 * 864e5));
+    const stmts = [this.env.SNAP.prepare("DELETE FROM tasks")];
+    for (const t of keep) {
+      const createdDay = new Date(t.createdAt || now).toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+      const open = t.status !== "done";
+      const over = !open ? false : (t.due && t.due > td) ? false : t.deadline ? t.deadline < now : ((t.due && t.due < td) || (!t.due && createdDay < td));
+      const lastNote = Array.isArray(t.notes) && t.notes.length ? t.notes[t.notes.length - 1] : null;
+      let timing = "";
+      if (!open) timing = "done";
+      else if (t.due && t.due > td) timing = "due " + fmtD(t.due);
+      else if (t.deadline) { const m = Math.round(Math.abs(t.deadline - now) / 60000); const txt = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m"; timing = t.deadline < now ? "overdue by " + txt : txt + " left"; }
+      else if (t.due) timing = t.due < td ? "overdue (was due " + fmtD(t.due) + ")" : "due today";
+      if (!timing && over) timing = "carried over from " + fmtD(createdDay);
+      const status = !open ? "Done" : t.status === "progress" ? "In progress" : "To do";
+      const todayish = open && (t.status === "progress" || !t.due || t.due <= td || (t.deadline && t.deadline <= endToday));
+      const onTime = !open && t.deadline ? (t.doneAt <= t.deadline ? "on time" : "late") : null;
+      const sort = (over ? 0 : 100) + (t.urgent ? 0 : 10) + (status === "In progress" ? 0 : 1) + (todayish ? 0 : 1000) + (open ? 0 : 5000);
+      stmts.push(this.env.SNAP.prepare("INSERT INTO tasks (id, title, assigned_to, status, urgent, overdue, time_text, due, hours, created_at, created_by, done_at, done_by, done_note, on_time, last_note, sort_key, snapshot_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(t.id, t.title, t.assignee || "Unassigned", todayish || !open ? status : "Not due yet", t.urgent ? 1 : 0, over ? 1 : 0, timing, t.due || null, t.hours || null, iso(t.createdAt), t.createdBy || "", iso(t.doneAt), t.doneName || null, t.doneNote || null, onTime, lastNote ? `${lastNote.name}: ${lastNote.text}` : null, sort, new Date(now).toISOString()));
+    }
+    try { await this.env.SNAP.batch(stmts); } catch (e) { console.error("snapshot", e); }
+  }
   checkOverdue() {
     const b = this.board(), now = Date.now();
     let changed = false;
@@ -184,6 +213,7 @@ export class Board extends DurableObject {
 
     try {
       // ---------- public ----------
+      if (path === "_snapshot" && req.headers.get("X-Internal") === "cron") { await this.writeSnapshot(); return json({ ok: true }); }
       if (path === "setup-status" && method === "GET") return json({ needsSetup: this.users().length === 0, adminEmail: ADMIN_EMAIL });
 
       if (path === "setup" && method === "POST") {
@@ -395,6 +425,7 @@ export class Board extends DurableObject {
         }
         this.save(B);
         await this.scheduleNext();
+        await this.writeSnapshot();
         return json(this.stateFor(me));
       }
 
@@ -443,8 +474,13 @@ export class Board extends DurableObject {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    const stub = env.BOARD.get(env.BOARD.idFromName("main"));
+    ctx.waitUntil(stub.fetch(new Request("https://internal/api/_snapshot", { headers: { "X-Internal": "cron" } })));
+  },
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/api/_snapshot") return json({ error: "Not found" }, 404);
     if (url.pathname.startsWith("/api/")) {
       if (req.method === "POST") {
         const origin = req.headers.get("Origin");
