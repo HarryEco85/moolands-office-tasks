@@ -167,15 +167,20 @@ function render() {
     const acts = dn ? `<button class="mv" data-a="reopen">↺ Reopen</button>${del}`
       : `${s === 'open' ? '<button class="mv" data-a="start">Start ▸</button>' : '<button class="mv" data-a="back">◂ To do</button>'}<button class="mv" data-a="note">+ Note</button><button class="mv" data-a="edit">✎ Edit</button><select data-a="who" aria-label="Reassign">${opts(t.assignee)}</select><button class="x" data-a="flag" aria-label="Toggle urgent" title="Toggle urgent">⚑</button>${del}`;
     const ov = !dn && isOver(t);
-    return `<div class="row${dn ? ' done' : ''}${!dn && t.urgent ? ' urg' : ''}${ov ? ' ovd' : ''}" data-id="${esc(t.id)}" draggable="true">
+    const open = expanded === t.id;
+    const nn = (Array.isArray(t.notes) ? t.notes.length : 0) + (dn && t.doneNote ? 1 : 0);
+    const who = t.assignee ? `<span class="dot" style="background:${esc(colorOf(t.assignee))}"></span>${esc(t.assignee)}` : 'Unassigned';
+    const tt = timeTxt(t);
+    return `<div class="li${dn ? ' done' : ''}${ov ? ' ovd' : ''}${open ? ' open' : ''}" data-id="${esc(t.id)}" draggable="true">
     <button class="tick" data-a="${dn ? 'reopen' : 'done'}" aria-label="${dn ? 'Reopen' : 'Mark complete'}"></button>
-    <div>${ov ? '<span class="odb">⚠ OVERDUE</span>' : ''}<div class="tt">${esc(t.title)}</div><div class="meta">${meta}</div>${notes(t)}</div><div class="acts">${acts}</div></div>`
+    <button class="lm" data-a="toggle" aria-expanded="${open}"><span class="l1">${ov ? '<span class="odb">OVERDUE</span>' : ''}${!dn && t.urgent ? '<span class="uf">⚑</span>' : ''}${s === 'progress' && ov ? '<span class="ip">In progress</span>' : ''}<span class="tt">${esc(t.title)}</span></span><span class="l2"><span class="who">${who}</span>${tt ? `<span class="${ov ? 'late' : ''}">${esc(tt)}</span>` : ''}${REP[t.repeat] ? '<span>↻</span>' : ''}${nn ? `<span>💬 ${nn}</span>` : ''}</span></button>
+    ${open ? `<div class="ld"><div class="meta">${meta}</div>${notes(t)}<div class="acts">${acts}</div></div>` : ''}</div>`
   };
   document.querySelector('.board').classList.toggle('donly', view === 'done');
   $('cOpen').textContent = o.length; $('cProg').textContent = p.length; $('cDone').textContent = d.length;
   const L = '<div class="empty">Loading…</div>';
   $('openList').innerHTML = !loaded ? L : o.length ? o.map(row).join('') : `<div class="empty">${view === 'today' ? 'Nothing due today. Nice.' : 'Nothing to do here. Nice.'}</div>`;
-  $('progList').innerHTML = !loaded ? L : p.length ? p.map(row).join('') : '<div class="empty">Drag a task here, or tap Start.</div>';
+  $('progList').innerHTML = !loaded ? L : p.length ? p.map(row).join('') : '<div class="empty">Tap a task, then Start, to move it here.</div>';
   const lim = view === 'done' ? 50 : 15, dl = showAllDone ? d : d.slice(0, lim);
   $('doneList').innerHTML = !loaded ? L : d.length ? dl.map(row).join('') + (d.length > lim ? `<button class="more" id="moreDone">${showAllDone ? 'Show fewer' : 'Show all ' + d.length}</button>` : '') : `<div class="empty">${view === 'done' ? 'No completed tasks yet.' : 'Tasks completed today land here. They move to All completed tomorrow.'}</div>`;
   const seen = getSeen(), mine = a => me && a.by === me.id, unread = alerts.filter(a => a.at > seen && !mine(a)).length;
@@ -278,7 +283,7 @@ $('addPerson').addEventListener('submit', e => {
   e.preventDefault(); const n = $('pName').value.trim(); if (!n || people.some(p => p.name.toLowerCase() === n.toLowerCase())) return;
   $('pName').value = ''; savePeople([...people.map(p => ({ ...p })), { name: n, color: PAL[people.length % PAL.length] }])
 });
-document.addEventListener('dragstart', e => { const r = e.target.closest && e.target.closest('.row[data-id]'); if (!r) return; dragId = r.dataset.id; r.classList.add('dragging'); try { e.dataTransfer.setData('text/plain', dragId); e.dataTransfer.effectAllowed = 'move' } catch (_) { } });
+document.addEventListener('dragstart', e => { const r = e.target.closest && e.target.closest('[data-id][draggable]'); if (!r) return; dragId = r.dataset.id; r.classList.add('dragging'); try { e.dataTransfer.setData('text/plain', dragId); e.dataTransfer.effectAllowed = 'move' } catch (_) { } });
 document.addEventListener('dragend', () => { dragId = null; document.querySelectorAll('.dragging,.over').forEach(x => x.classList.remove('dragging', 'over')) });
 document.addEventListener('dragover', e => { const c = e.target.closest && e.target.closest('.col[data-col]'); if (!c || !dragId) return; e.preventDefault(); document.querySelectorAll('.col.over').forEach(x => x !== c && x.classList.remove('over')); c.classList.add('over') });
 document.addEventListener('drop', e => { const c = e.target.closest && e.target.closest('.col[data-col]'); if (!c || !dragId) return; e.preventDefault(); c.classList.remove('over'); const t = tasks.find(x => x.id === dragId); dragId = null; if (t) moveTo(t, c.dataset.col) });
