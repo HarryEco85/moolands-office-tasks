@@ -123,8 +123,10 @@ export class Board extends DurableObject {
     for (const t of Object.values(b.tasks)) {
       if (t.status === "done" || !t.deadline || t.overdueSent || t.deadline > now || (t.due && t.due > today())) continue;
       t.overdueSent = true; changed = true;
-      const to = [...new Set([...this.uidsForName(t.assignee), ...this.adminIds()])];
-      this.queuePushTo(to, "", { title: "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id });
+      const payload = { title: (t.urgent ? "⚑ " : "") + "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned — can someone pick this up?") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id };
+      const owner = this.uidsForName(t.assignee);
+      // Assigned to someone with a login: just them. Unassigned (or no matching login): everyone.
+      if (owner.length) this.queuePushTo(owner, "", payload); else this.queuePush("", payload);
     }
     if (changed) this.save(b);
   }
