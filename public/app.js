@@ -20,8 +20,8 @@ const dueAt = t => { const v = Math.min(t.deadline || Infinity, t.due ? new Date
 const isOver = t => {
   if (t.status === 'done') return false;
   const td = today();
-  if (t.deadline) return !(t.repeat && t.due && t.due > td) && t.deadline < Date.now(); // a time limit always decides
-  if (t.due && t.due > td) return false;
+  if (t.due && t.due > td) return false; // dated for a future day: never overdue
+  if (t.deadline) return t.deadline < Date.now(); // otherwise a time limit decides
   if (t.due && t.due < td) return true;
   if (!t.due && !t.deadline && t.createdAt) { const c = new Date(t.createdAt); const cs = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0'); return cs < td }
   return false;

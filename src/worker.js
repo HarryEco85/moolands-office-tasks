@@ -121,7 +121,7 @@ export class Board extends DurableObject {
     const b = this.board(), now = Date.now();
     let changed = false;
     for (const t of Object.values(b.tasks)) {
-      if (t.status === "done" || !t.deadline || t.overdueSent || t.deadline > now) continue;
+      if (t.status === "done" || !t.deadline || t.overdueSent || t.deadline > now || (t.due && t.due > today())) continue;
       t.overdueSent = true; changed = true;
       const to = [...new Set([...this.uidsForName(t.assignee), ...this.adminIds()])];
       this.queuePushTo(to, "", { title: "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id });
@@ -164,9 +164,9 @@ export class Board extends DurableObject {
     let fixed = false;
     const td = today();
     for (const t of Object.values(b.tasks)) {
-      if (t.status !== "done" && t.repeat && t.hours && t.due && t.due > td) {
+      if (t.status !== "done" && t.hours && t.due && t.due > td) {
         const want = londonAt(t.due, WORKDAY_START) + t.hours * 3600e3;
-        if (t.deadline !== want) { t.deadline = want; fixed = true; }
+        if (t.deadline !== want) { t.deadline = want; t.overdueSent = false; fixed = true; }
       }
     }
     if (fixed) this.save(b);
@@ -254,7 +254,7 @@ export class Board extends DurableObject {
             .filter((t) => t.status !== "done" && (t.status === "progress" || !t.due || t.due <= td || (t.deadline && t.deadline <= endToday)))
             .map((t) => {
               const createdDay = new Date(t.createdAt || now).toLocaleDateString("en-CA", { timeZone: "Europe/London" });
-              const over = t.deadline ? t.deadline < now : ((t.due && t.due < td) || (!t.due && createdDay < td));
+              const over = (t.due && t.due > td) ? false : t.deadline ? t.deadline < now : ((t.due && t.due < td) || (!t.due && createdDay < td));
               const lastNote = Array.isArray(t.notes) && t.notes.length ? t.notes[t.notes.length - 1] : null;
               let timing = "";
               if (t.deadline) { const m = Math.round(Math.abs(t.deadline - now) / 60000); const txt = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m"; timing = t.deadline < now ? "overdue by " + txt : txt + " left"; }
@@ -291,7 +291,7 @@ export class Board extends DurableObject {
             if (!t.deadline) per[k].noLimit++; else if (t.doneAt <= t.deadline) per[k].onTime++; else per[k].late++;
           }
           const open = Object.values(B.tasks).filter((t) => t.status !== "done");
-          const overdue = open.filter((t) => t.deadline ? t.deadline < now : (t.due && t.due < today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", addedBy: t.createdBy, added: new Date(t.createdAt).toISOString() }));
+          const overdue = open.filter((t) => (t.due && t.due > today()) ? false : t.deadline ? t.deadline < now : (t.due && t.due < today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", status: t.status === "progress" ? "In progress" : "To do", addedBy: t.createdBy, added: new Date(t.createdAt).toISOString() }));
           const olderThanWeek = open.filter((t) => t.createdAt < from && !(t.due && t.due > today())).map((t) => ({ title: t.title, assignedTo: t.assignee || "Unassigned", added: new Date(t.createdAt).toISOString() }));
           const timed = done.filter((t) => t.deadline);
           return json({ period: { from: new Date(from).toISOString(), to: new Date(now).toISOString() }, totalCompleted: done.length, onTimeRate: timed.length ? Math.round(100 * timed.filter((t) => t.doneAt <= t.deadline).length / timed.length) : null, perPerson: per, stillOpen: open.length, overdueNow: overdue, openForOverAWeek: olderThanWeek });
@@ -340,7 +340,7 @@ export class Board extends DurableObject {
         if (op === "add") {
           const title = str(body.title, 200); if (!title) return json({ error: "Task needs a title." }, 400);
           const n = { id: uid(), title, assignee: str(body.assignee, 40), due: /^\d{4}-\d\d-\d\d$/.test(body.due) ? body.due : "", urgent: !!body.urgent, repeat: REP.includes(body.repeat) ? body.repeat : "", status: "open", notes: [], createdAt: now, createdBy: me.name };
-          n.hours = hrs(body.hours); n.deadline = n.hours ? now + n.hours * 3600e3 : 0;
+          n.hours = hrs(body.hours); n.deadline = !n.hours ? 0 : (n.due && n.due > today()) ? londonAt(n.due, WORKDAY_START) + n.hours * 3600e3 : now + n.hours * 3600e3;
           B.tasks[n.id] = n; alert("added", n);
           const extra = (n.hours ? ` · ${n.hours < 1 ? Math.round(n.hours * 60) + " mins" : n.hours + "h"} to complete` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : "");
           const mine = this.uidsForName(n.assignee);
@@ -361,7 +361,7 @@ export class Board extends DurableObject {
             if ("hours" in body || "due" in body || "repeat" in body) {
               if ("hours" in body) t.hours = hrs(body.hours);
               const td = today();
-              t.deadline = !t.hours ? 0 : (t.repeat && t.due && t.due > td) ? londonAt(t.due, WORKDAY_START) + t.hours * 3600e3 : (t.createdAt || now) + t.hours * 3600e3;
+              t.deadline = !t.hours ? 0 : (t.due && t.due > td) ? londonAt(t.due, WORKDAY_START) + t.hours * 3600e3 : (t.createdAt || now) + t.hours * 3600e3;
               t.overdueSent = !!t.deadline && t.deadline <= now; // don't fire an overdue pop-up just because of an edit
             }
             if ((t.assignee || "") !== before && t.assignee && t.status !== "done") {
