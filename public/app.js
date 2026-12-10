@@ -4,6 +4,7 @@ const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '
 const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
 let expanded = null;
 let view = (() => { try { return localStorage.getItem('mt-view') || 'today' } catch (e) { return 'today' } })();
+let chat = [], chatSince = null;
 let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = null, urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
 
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
@@ -37,10 +38,11 @@ async function api(path, opts = {}) {
   return d;
 }
 function apply(d) {
-  const j = JSON.stringify([d.tasks, d.people, d.alerts]);
+  const j = JSON.stringify([d.tasks, d.people, d.alerts, d.chat]);
   me = d.me; loaded = true;
   if (j === lastJson) return; lastJson = j;
-  tasks = d.tasks || []; people = d.people || []; alerts = d.alerts || [];
+  tasks = d.tasks || []; people = d.people || []; alerts = d.alerts || []; chat = d.chat || [];
+  chatNew();
   toastNew();
   render();
 }
@@ -257,6 +259,8 @@ document.addEventListener('click', e => {
   const vb = e.target.closest('[data-view]'); if (vb) { view = vb.dataset.view; try { localStorage.setItem('mt-view', view) } catch (x) { } render(); return }
   if (e.target.closest('#teamBtn')) { $('teamDrawer').classList.add('on'); return }
   if (e.target.closest('#acctBtn')) { $('acctDrawer').classList.add('on'); if (me && me.admin) loadUsers(); return }
+  if (e.target.closest('#chatBtn')) { $('chatDrawer').classList.add('on'); setChatSeen(); renderChat(true); setTimeout(() => $('chatText').focus(), 250); return }
+  const cd = e.target.closest('[data-cdel]'); if (cd) { if (!cd.classList.contains('sure')) { cd.classList.add('sure'); cd.textContent = 'Delete?'; setTimeout(() => { cd.classList.remove('sure'); cd.textContent = '✕' }, 3000); return } api('chat-delete', { method: 'POST', body: { id: cd.dataset.cdel } }).then(apply).catch(x => note(x.message)); return }
   if (e.target.closest('#bellBtn')) { $('alertDrawer').classList.add('on'); render(); setTimeout(() => { setSeen(Date.now()) }, 50); return }
   if (e.target.closest('[data-close]')) { e.target.closest('.drawer').classList.remove('on'); render(); return }
   if (e.target.closest('#moreDone')) { showAllDone = !showAllDone; render(); return }
@@ -327,11 +331,39 @@ $('userList').addEventListener('click', async e => {
 
 /* ---------- pop-ups ---------- */
 function toast(a) {
-  const el = document.createElement('div'); el.className = 'toast ' + (a.type === 'done' ? 'dn' : 'ad');
-  const head = a.type === 'done' ? `✓ ${a.name || 'Someone'} completed a task` : `${a.name || 'Someone'} added a task${a.assignee ? ' for ' + a.assignee : ''}`;
+  const el = document.createElement('div'); el.className = 'toast ' + (a.type === 'done' ? 'dn' : 'ad'); if (a.type === 'chat') el.onclick = () => { el.remove(); $('chatBtn').click() };
+  const head = a.type === 'chat' ? `💬 ${a.name || 'Someone'}` : a.type === 'done' ? `✓ ${a.name || 'Someone'} completed a task` : `${a.name || 'Someone'} added a task${a.assignee ? ' for ' + a.assignee : ''}`;
   el.innerHTML = `<small>${esc(head)}</small><b>${esc(a.title)}</b>${a.note ? `<small>${esc(String(a.note).slice(0, 120))}</small>` : ''}`;
-  el.onclick = () => el.remove(); $('toasts').appendChild(el); setTimeout(() => el.remove(), 12000);
+  if (!el.onclick) el.onclick = () => el.remove(); $('toasts').appendChild(el); setTimeout(() => el.remove(), 12000);
 }
+const getChatSeen = () => { try { return +localStorage.getItem('mt-chat-seen') || 0 } catch (e) { return 0 } };
+const setChatSeen = () => { const mx = chat.reduce((m, c) => Math.max(m, c.at), Date.now()); try { localStorage.setItem('mt-chat-seen', String(mx)) } catch (e) { } renderChatBadge() };
+function renderChatBadge() { const seen = getChatSeen(), n = chat.filter(c => c.at > seen && (!me || c.by !== me.id)).length; $('chatN').hidden = !n; $('chatN').textContent = n }
+function renderChat(scroll) {
+  const box = $('chatList'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  let last = '';
+  box.innerHTML = chat.length ? chat.map(c => {
+    const d = new Date(c.at), day = d.toDateString(), mine = me && c.by === me.id;
+    const head = day !== last ? `<div class="day">${day === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</div>` : ''; last = day;
+    return head + `<div class="msg${mine ? ' me' : ''}"><small><b>${esc(mine ? 'You' : c.name)}</b>${esc(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}${mine || (me && me.admin) ? `<button class="del" data-cdel="${esc(c.id)}" aria-label="Delete message">✕</button>` : ''}</small>${esc(c.text)}</div>`
+  }).join('') : '<div class="empty">No messages yet. Say hello.</div>';
+  if (scroll || atBottom) box.scrollTop = box.scrollHeight;
+}
+function chatNew() {
+  const mx = chat.reduce((m, c) => Math.max(m, c.at), 0);
+  const open = $('chatDrawer').classList.contains('on');
+  if (chatSince !== null && !open) chat.filter(c => c.at > chatSince && (!me || c.by !== me.id)).slice(-3).forEach(c => toast({ type: 'chat', name: c.name, title: c.text }));
+  chatSince = Math.max(chatSince || 0, mx);
+  if (open) setChatSeen(); else renderChatBadge();
+  renderChat(false);
+}
+$('chatForm').addEventListener('submit', async e => {
+  e.preventDefault(); const text = $('chatText').value.trim(); if (!text) return;
+  $('chatText').value = ''; $('chatText').style.height = '';
+  try { apply(await api('chat', { method: 'POST', body: { text } })); setChatSeen(); renderChat(true) } catch (x) { $('chatText').value = text; note(x.message) }
+});
+$('chatText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatForm').requestSubmit() } });
+$('chatText').addEventListener('input', () => { const t = $('chatText'); t.style.height = ''; t.style.height = Math.min(t.scrollHeight, 140) + 'px' });
 function toastNew() {
   const mx = alerts.reduce((m, a) => Math.max(m, a.at || 0), 0);
   if (toastSince === null) { toastSince = mx; return }

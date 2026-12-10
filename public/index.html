@@ -76,6 +76,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
     <div class="stat u"><b id="sUrg">–</b><span>urgent</span></div>
     <div class="stat"><b id="sToday">–</b><span>done today</span></div>
     <button class="bell" id="bellBtn" hidden aria-label="Alerts">Alerts<i id="bellN" hidden></i></button>
+    <button class="bell" id="chatBtn" aria-label="Team chat">💬 Chat<i id="chatN" hidden></i></button>
     <button class="meb" id="acctBtn" aria-label="Account">Account</button>
   </div>
 </header>
@@ -256,6 +257,23 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .pp input[type=color]{width:36px;height:36px;border:0;background:none;padding:0}
 .addp{display:flex;gap:8px;margin-top:12px}
 .addp input{flex:1;height:44px;border:1px solid var(--line);background:var(--soft);border-radius:8px;padding:0 12px;font-size:16px}
+</style>
+<aside class="drawer chatd" id="chatDrawer" aria-label="Team chat">
+  <header><h3>Team chat</h3><button class="x" data-close>Close</button></header>
+  <div class="body" id="chatList"><div class="empty">No messages yet. Say hello.</div></div>
+  <form class="chatin" id="chatForm" autocomplete="off"><textarea id="chatText" rows="1" maxlength="1000" placeholder="Message the office"></textarea><button class="go" type="submit">Send</button></form>
+</aside>
+<style>
+.chatd .body{display:flex;flex-direction:column;gap:8px;padding:12px 14px;background:var(--soft)}
+.msg{max-width:82%;align-self:flex-start;background:var(--pan);border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:8px 12px;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.me{align-self:flex-end;background:#d7f8e5;border-color:#b5efcf;border-radius:14px 14px 4px 14px}
+.msg small{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--mut);white-space:normal;margin-bottom:2px}
+.msg small b{color:var(--ink);font-weight:700}
+.msg .del{border:0;background:none;color:var(--mut);font-size:12px;padding:0 2px;margin-left:auto;cursor:pointer}
+.day{align-self:center;font-size:12px;color:var(--mut);font-weight:600;margin:6px 0}
+.chatin{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);background:var(--pan)}
+.chatin textarea{flex:1;min-height:44px;max-height:140px;resize:none;border:1px solid var(--line);background:var(--soft);border-radius:10px;padding:10px 12px;font-size:16px}
+.chatin .go{flex:none}
 </style>
 <aside class="drawer" id="alertDrawer" aria-label="Alerts">
   <header><h3>Alerts</h3><button class="x" data-close>Close</button></header>

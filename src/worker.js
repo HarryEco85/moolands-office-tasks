@@ -173,6 +173,11 @@ export class Board extends DurableObject {
     }
     await this.scheduleNext();
   }
+  chat() {
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'chat'").toArray()[0];
+    return r ? JSON.parse(r.v) : [];
+  }
+  saveChat(list) { this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('chat', ?)", JSON.stringify(list.slice(-500))); }
   users() { return this.sql.exec("SELECT id, email, name, admin, created FROM users ORDER BY created").toArray(); }
   userOut(u) { return { id: u.id, email: u.email, name: u.name, admin: !!u.admin, createdAt: u.created }; }
 
@@ -201,7 +206,7 @@ export class Board extends DurableObject {
       }
     }
     if (fixed) this.save(b);
-    return { tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), me: this.userOut(me) };
+    return { tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), chat: this.chat().slice(-80), me: this.userOut(me) };
   }
 
   async fetch(req) {
@@ -339,6 +344,22 @@ export class Board extends DurableObject {
       if (!me) return json({ error: "Not signed in" }, 401);
 
       if (path === "state" && method === "GET") return json(this.stateFor(me));
+      if (path === "chat" && method === "POST") {
+        const text = str(body.text, 1000);
+        if (!text) return json({ error: "Write a message first." }, 400);
+        const list = this.chat();
+        const msg = { id: uid(), by: me.id, name: me.name, text, at: Date.now() };
+        list.push(msg); this.saveChat(list);
+        this.queuePush(me.id, { title: "💬 " + me.name, body: text.slice(0, 140), tag: "chat" });
+        return json(this.stateFor(me));
+      }
+      if (path === "chat-delete" && method === "POST") {
+        const list = this.chat(), m = list.find((x) => x.id === body.id);
+        if (!m) return json(this.stateFor(me));
+        if (m.by !== me.id && !me.admin) return json({ error: "You can only delete your own messages." }, 403);
+        this.saveChat(list.filter((x) => x.id !== body.id));
+        return json(this.stateFor(me));
+      }
       if (path === "push-key" && method === "GET") return json({ key: (await this.vapid()).publicKey });
       if (path === "push-subscribe" && method === "POST") {
         const ep = str(body.endpoint, 1000), p = str(body.keys?.p256dh, 200), a = str(body.keys?.auth, 100);
