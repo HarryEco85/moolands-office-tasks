@@ -66,10 +66,18 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .bell{position:relative;height:44px;padding:0 14px;border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:10px;font-weight:600}
 .bell i[hidden]{display:none}
 .bell i{font-style:normal;position:absolute;top:-7px;right:-7px;background:var(--brick);color:#fff;font-size:12px;min-width:22px;height:22px;border-radius:11px;display:grid;place-items:center;padding:0 5px}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.sides button{position:relative;height:60px;border:2px solid var(--pan);background:rgba(255,255,255,.25);color:#06361c;border-radius:14px;font:inherit;font-weight:800;font-size:clamp(16px,2.2vw,22px);letter-spacing:.06em;cursor:pointer}
+.sides button:hover{background:rgba(255,255,255,.45)}
+.sides button.on{background:var(--pan);color:var(--ink);box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.sideo{font-style:normal;position:absolute;top:-8px;right:-8px;background:var(--ink);color:#fff;font-size:13px;letter-spacing:0;min-width:26px;height:26px;border-radius:13px;display:grid;place-items:center;padding:0 7px}
+.sideo[hidden]{display:none}
+#boardName{color:var(--ink)}
 .note{background:var(--pan);border:1px solid var(--line);border-left:4px solid var(--grd);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:15px}
 </style>
+<nav class="sides" aria-label="Choose board"><button type="button" data-side="reactive">REACTIVE</button><button type="button" data-side="gw">GROUNDWORKS/CCTV</button><i class="sideo" id="sideOther" hidden title="Open tasks on the other board"></i></nav>
 <header class="top">
-  <div><h1>Office tasks</h1><p class="sub">Add it, flag who's on it, drag it along.</p></div>
+  <div><h1>Office tasks</h1><p class="sub"><b id="boardName">Reactive helpdesk</b> · add it, flag who's on it, drag it along.</p></div>
   <div class="stats">
     <div class="stat"><b id="sOpen">–</b><span>to do</span></div>
     <div class="stat"><b id="sProg">–</b><span>in progress</span></div>
@@ -364,5 +372,5 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 </form></div>
 </div>
 
-<script type="module" src="/app.js?v=chat1"></script>
+<script type="module" src="/app.js?v=sides1"></script>
 </body></html>

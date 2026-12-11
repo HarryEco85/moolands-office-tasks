@@ -70,13 +70,17 @@ export class Board extends DurableObject {
     });
   }
 
-  board() {
-    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'board'").toArray()[0];
-    const b = r ? JSON.parse(r.v) : {};
+  // Two sides share logins: "reactive" (original board, key 'board') and "gw" (Groundworks/CCTV, key 'board_gw')
+  board(side = "reactive") {
+    const key = side === "gw" ? "board_gw" : "board";
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = ?", key).toArray()[0];
+    let b = r ? JSON.parse(r.v) : null;
+    if (!b && side === "gw") { b = { tasks: {}, people: this.board("reactive").people.map((p) => ({ ...p })), alerts: [] }; }
+    b ||= {};
     b.tasks ||= {}; b.people ||= []; b.alerts ||= [];
     return b;
   }
-  save(b) { b.alerts = b.alerts.slice(-300); this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('board', ?)", JSON.stringify(b)); }
+  save(b, side = "reactive") { b.alerts = b.alerts.slice(-300); this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", side === "gw" ? "board_gw" : "board", JSON.stringify(b)); }
   digestKey() {
     const r = this.sql.exec("SELECT v FROM kv WHERE k = 'digestKey'").toArray()[0];
     if (r) return r.v;
@@ -114,7 +118,7 @@ export class Board extends DurableObject {
   async scheduleNext() {
     if (this.sql.exec("SELECT COUNT(*) AS n FROM pushq").toArray()[0].n) { await this.ctx.storage.setAlarm(Date.now() + 300); return; }
     const now = Date.now();
-    const next = Object.values(this.board().tasks).filter((t) => t.status !== "done" && t.deadline && !t.overdueSent).map((t) => t.deadline).reduce((m, d) => Math.min(m, d), Infinity);
+    const next = [...Object.values(this.board().tasks), ...Object.values(this.board("gw").tasks)].filter((t) => t.status !== "done" && t.deadline && !t.overdueSent).map((t) => t.deadline).reduce((m, d) => Math.min(m, d), Infinity);
     if (next !== Infinity) await this.ctx.storage.setAlarm(Math.max(next + 5000, now + 1000));
   }
   // Copy the board into D1 so scheduled jobs can read it with a plain SQL query
@@ -146,18 +150,19 @@ export class Board extends DurableObject {
     }
     try { await this.env.SNAP.batch(stmts); } catch (e) { console.error("snapshot", e); }
   }
-  checkOverdue() {
-    const b = this.board(), now = Date.now();
+  checkOverdue() { this.checkOverdueSide("reactive"); this.checkOverdueSide("gw"); }
+  checkOverdueSide(side) {
+    const b = this.board(side), now = Date.now(), pre = side === "gw" ? "GW/CCTV · " : "";
     let changed = false;
     for (const t of Object.values(b.tasks)) {
       if (t.status === "done" || !t.deadline || t.overdueSent || t.deadline > now || (t.due && t.due > today())) continue;
       t.overdueSent = true; changed = true;
-      const payload = { title: (t.urgent ? "⚑ " : "") + "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned — can someone pick this up?") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id };
+      const payload = { title: pre + (t.urgent ? "⚑ " : "") + "⏱ Overdue: " + t.title, body: (t.assignee ? `Assigned to ${t.assignee}` : "Unassigned — can someone pick this up?") + ` · ${t.hours < 1 ? Math.round(t.hours * 60) + " mins" : t.hours + "h"} limit passed`, tag: "over-" + t.id };
       const owner = this.uidsForName(t.assignee);
       // Assigned to someone with a login: just them. Unassigned (or no matching login): everyone.
       if (owner.length) this.queuePushTo(owner, "", payload); else this.queuePush("", payload);
     }
-    if (changed) this.save(b);
+    if (changed) this.save(b, side);
   }
   async alarm() {
     this.checkOverdue();
@@ -173,11 +178,11 @@ export class Board extends DurableObject {
     }
     await this.scheduleNext();
   }
-  chat() {
-    const r = this.sql.exec("SELECT v FROM kv WHERE k = 'chat'").toArray()[0];
+  chat(side = "reactive") {
+    const r = this.sql.exec("SELECT v FROM kv WHERE k = ?", side === "gw" ? "chat_gw" : "chat").toArray()[0];
     return r ? JSON.parse(r.v) : [];
   }
-  saveChat(list) { this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES ('chat', ?)", JSON.stringify(list.slice(-500))); }
+  saveChat(list, side = "reactive") { this.sql.exec("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", side === "gw" ? "chat_gw" : "chat", JSON.stringify(list.slice(-500))); }
   users() { return this.sql.exec("SELECT id, email, name, admin, created FROM users ORDER BY created").toArray(); }
   userOut(u) { return { id: u.id, email: u.email, name: u.name, admin: !!u.admin, createdAt: u.created }; }
 
@@ -195,8 +200,8 @@ export class Board extends DurableObject {
     this.sql.exec("INSERT INTO sessions (token, uid, exp) VALUES (?, ?, ?)", token, userId, Date.now() + SESSION_DAYS * 864e5);
     return `mt_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
   }
-  stateFor(me) {
-    const b = this.board();
+  stateFor(me, side = "reactive") {
+    const b = this.board(side);
     let fixed = false;
     const td = today();
     for (const t of Object.values(b.tasks)) {
@@ -205,14 +210,17 @@ export class Board extends DurableObject {
         if (t.deadline !== want) { t.deadline = want; t.overdueSent = false; fixed = true; }
       }
     }
-    if (fixed) this.save(b);
-    return { tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), chat: this.chat().slice(-80), me: this.userOut(me) };
+    if (fixed) this.save(b, side);
+    const other = this.board(side === "gw" ? "reactive" : "gw"), od = Object.values(other.tasks).filter((t) => t.status !== "done");
+    return { side, tasks: Object.values(b.tasks), people: b.people, alerts: b.alerts.slice(-80).reverse(), chat: this.chat(side).slice(-80), me: this.userOut(me), otherOpen: od.length };
   }
 
   async fetch(req) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/^\/api\/?/, "");
     const method = req.method;
+    const side = (req.headers.get("X-Side") || url.searchParams.get("side")) === "gw" ? "gw" : "reactive";
+    const pre = side === "gw" ? "GW/CCTV · " : "";
     const body = method === "POST" ? await req.json().catch(() => ({})) : {};
     const ADMIN_EMAIL = (this.env.ADMIN_EMAIL || "").toLowerCase();
 
@@ -343,22 +351,22 @@ export class Board extends DurableObject {
       const me = this.getMe(req);
       if (!me) return json({ error: "Not signed in" }, 401);
 
-      if (path === "state" && method === "GET") return json(this.stateFor(me));
+      if (path === "state" && method === "GET") return json(this.stateFor(me, side));
       if (path === "chat" && method === "POST") {
         const text = str(body.text, 1000);
         if (!text) return json({ error: "Write a message first." }, 400);
-        const list = this.chat();
+        const list = this.chat(side);
         const msg = { id: uid(), by: me.id, name: me.name, text, at: Date.now() };
-        list.push(msg); this.saveChat(list);
-        this.queuePush(me.id, { title: "💬 " + me.name, body: text.slice(0, 140), tag: "chat" });
-        return json(this.stateFor(me));
+        list.push(msg); this.saveChat(list, side);
+        this.queuePush(me.id, { title: pre + "💬 " + me.name, body: text.slice(0, 140), tag: "chat" });
+        return json(this.stateFor(me, side));
       }
       if (path === "chat-delete" && method === "POST") {
-        const list = this.chat(), m = list.find((x) => x.id === body.id);
-        if (!m) return json(this.stateFor(me));
+        const list = this.chat(side), m = list.find((x) => x.id === body.id);
+        if (!m) return json(this.stateFor(me, side));
         if (m.by !== me.id && !me.admin) return json({ error: "You can only delete your own messages." }, 403);
-        this.saveChat(list.filter((x) => x.id !== body.id));
-        return json(this.stateFor(me));
+        this.saveChat(list.filter((x) => x.id !== body.id), side);
+        return json(this.stateFor(me, side));
       }
       if (path === "push-key" && method === "GET") return json({ key: (await this.vapid()).publicKey });
       if (path === "push-subscribe" && method === "POST") {
@@ -387,7 +395,7 @@ export class Board extends DurableObject {
       }
 
       if (path === "op" && method === "POST") {
-        const B = this.board(), now = Date.now(), op = body.op;
+        const B = this.board(side), now = Date.now(), op = body.op;
         const alert = (type, t, extra = {}) => B.alerts.push({ type, title: t.title, assignee: t.assignee || "", by: me.id, name: me.name, at: now, ...extra });
         const t = body.id ? B.tasks[body.id] : undefined;
         if (op === "add") {
@@ -397,8 +405,8 @@ export class Board extends DurableObject {
           B.tasks[n.id] = n; alert("added", n);
           const extra = (n.hours ? ` · ${n.hours < 1 ? Math.round(n.hours * 60) + " mins" : n.hours + "h"} to complete` : "") + (n.due ? ` · due ${n.due.split("-").reverse().join("/")}` : "");
           const mine = this.uidsForName(n.assignee);
-          this.queuePushTo(mine, me.id, { title: (n.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: n.title + extra, tag: "add-" + n.id });
-          this.queuePush(me.id, { title: (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + extra, tag: "add-" + n.id }, mine);
+          this.queuePushTo(mine, me.id, { title: pre + (n.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: n.title + extra, tag: "add-" + n.id });
+          this.queuePush(me.id, { title: pre + (n.urgent ? "⚑ Urgent task: " : "New task: ") + n.title, body: `Added by ${me.name}` + (n.assignee ? ` · for ${n.assignee}` : "") + extra, tag: "add-" + n.id }, mine);
         } else if (op === "people") {
           if (!Array.isArray(body.people)) return json({ error: "Bad list." }, 400);
           B.people = body.people.slice(0, 40).map((p, i) => ({ name: str(p?.name, 40), color: /^#[0-9a-f]{6}$/i.test(p?.color) ? p.color : PAL[i % PAL.length] })).filter((p) => p.name);
@@ -418,7 +426,7 @@ export class Board extends DurableObject {
               t.overdueSent = !!t.deadline && t.deadline <= now; // don't fire an overdue pop-up just because of an edit
             }
             if ((t.assignee || "") !== before && t.assignee && t.status !== "done") {
-              this.queuePushTo(this.uidsForName(t.assignee), me.id, { title: (t.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: t.title, tag: "assign-" + t.id });
+              this.queuePushTo(this.uidsForName(t.assignee), me.id, { title: pre + (t.urgent ? "⚑ Urgent — " : "") + `${me.name} gave you a task`, body: t.title, tag: "assign-" + t.id });
             }
           } else if (op === "move") {
             if (body.to === "progress") { t.status = "progress"; t.startedAt = now; t.startedBy = me.name; Object.assign(t, { doneAt: 0, doneName: "", doneNote: "" }); alert("started", t); }
@@ -427,7 +435,7 @@ export class Board extends DurableObject {
             const name = str(body.name, 40) || me.name, note = str(body.note, 1000);
             t.status = "done"; t.doneAt = now; t.doneName = name; t.doneNote = note; t.doneBy = me.name;
             alert("done", t, { name, note });
-            this.queuePush(me.id, { title: "✓ Completed: " + t.title, body: `By ${name}` + (note ? ` — ${note}` : ""), tag: "done-" + t.id });
+            this.queuePush(me.id, { title: pre + "✓ Completed: " + t.title, body: `By ${name}` + (note ? ` — ${note}` : ""), tag: "done-" + t.id });
             if (REP.includes(t.repeat)) {
               const n = { id: uid(), title: t.title, assignee: t.assignee || "", due: nextDue(t.due, t.repeat), urgent: !!t.urgent, repeat: t.repeat, status: "open", notes: [], createdAt: now, createdBy: t.createdBy || "" };
               n.hours = hrs(t.hours); n.deadline = n.hours ? londonAt(n.due, WORKDAY_START) + n.hours * 3600e3 : 0;
@@ -444,10 +452,10 @@ export class Board extends DurableObject {
           }
           else return json({ error: "Unknown action." }, 400);
         }
-        this.save(B);
+        this.save(B, side);
         await this.scheduleNext();
         await this.writeSnapshot();
-        return json(this.stateFor(me));
+        return json(this.stateFor(me, side));
       }
 
       // ---------- admin: staff logins ----------
@@ -464,8 +472,10 @@ export class Board extends DurableObject {
           const { salt, hash } = await hashPw(pw);
           const nid = uid();
           this.sql.exec("INSERT INTO users (id, email, name, salt, hash, admin, created) VALUES (?, ?, ?, ?, ?, 0, ?)", nid, email, name, salt, hash, Date.now());
-          const b = this.board();
-          if (!b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.push({ name, color: PAL[b.people.length % PAL.length] }); this.save(b); }
+          for (const sd of ["reactive", "gw"]) {
+            const b = this.board(sd);
+            if (!b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.push({ name, color: PAL[b.people.length % PAL.length] }); this.save(b, sd); }
+          }
           return json({ ok: true });
         }
         if (method === "POST" && id && parts[2] === "password") {

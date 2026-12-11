@@ -3,6 +3,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const PAL = ['#2f5bd3', '#e0569b', '#0f7b6c', '#b7791f', '#8e3b8e', '#3d8b37', '#c8371e', '#4a5568'];
 const REP = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly' };
 let expanded = null;
+let side = (() => { const q = new URLSearchParams(location.search).get('side'); if (q === 'gw' || q === 'reactive') return q; try { return localStorage.getItem('mt-side') === 'gw' ? 'gw' : 'reactive' } catch (e) { return 'reactive' } })();
+const SK = k => side === 'gw' ? k + '-gw' : k;
 let view = (() => { try { return localStorage.getItem('mt-view') || 'today' } catch (e) { return 'today' } })();
 let chat = [], chatSince = null;
 let toastSince = null, tasks = [], people = [], alerts = [], me = null, filter = null, urgent = false, showAllDone = false, loaded = false, lastJson = '', pollT = null;
@@ -13,8 +15,8 @@ const dueLabel = (d, td) => { if (d === td) return 'Due today'; const tm = new D
 const dueTxt = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) };
 const colorOf = n => (people.find(p => p.name === n) || {}).color || '#9a948b';
 const note = t => { $('note').hidden = !t; $('note').textContent = t || '' };
-const getSeen = () => { try { return +localStorage.getItem('mt-seen') || 0 } catch (e) { return 0 } };
-const setSeen = v => { try { localStorage.setItem('mt-seen', String(v)) } catch (e) { } };
+const getSeen = () => { try { return +localStorage.getItem(SK('mt-seen')) || 0 } catch (e) { return 0 } };
+const setSeen = v => { try { localStorage.setItem(SK('mt-seen'), String(v)) } catch (e) { } };
 const dur = ms => { const m = Math.max(1, Math.round(Math.abs(ms) / 60000)); if (m < 60) return m + 'm'; const h = Math.floor(m / 60), mm = m % 60; if (h < 48) return h + 'h' + (mm ? ' ' + mm + 'm' : ''); return Math.round(h / 24) + ' days' };
 const hl = h => h < 1 ? Math.round(h * 60) + 'm' : h + 'h';
 const dueAt = t => { const v = Math.min(t.deadline || Infinity, t.due ? new Date(t.due + 'T23:59:59').getTime() : Infinity); return v === Infinity ? new Date(today() + 'T23:59:59').getTime() : v };
@@ -31,13 +33,15 @@ const st = t => t.status === 'done' ? 'done' : t.status === 'progress' ? 'progre
 
 /* ---------- API ---------- */
 async function api(path, opts = {}) {
-  const r = await fetch('/api/' + path, { method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : {}, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin' });
+  const r = await fetch('/api/' + path, { method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json', 'X-Side': side } : { 'X-Side': side }, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin' });
   let d = {}; try { d = await r.json() } catch (e) { }
   if (r.status === 401 && !opts.noRedirect) { showAuth('login'); throw new Error('signed-out') }
   if (!r.ok) throw new Error(d.error || 'Something went wrong. Try again.');
   return d;
 }
 function apply(d) {
+  if (d && d.side && d.side !== side) return;
+  if (d && typeof d.otherOpen === 'number') { const o = $('sideOther'); o.textContent = d.otherOpen; o.hidden = !d.otherOpen }
   const j = JSON.stringify([d.tasks, d.people, d.alerts, d.chat]);
   me = d.me; loaded = true;
   if (j === lastJson) return; lastJson = j;
@@ -46,6 +50,27 @@ function apply(d) {
   toastNew();
   render();
 }
+function paintSide() {
+  document.querySelectorAll('[data-side]').forEach(b => { const on = b.dataset.side === side; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on) });
+  const other = document.querySelector(`.sides [data-side="${side === 'gw' ? 'reactive' : 'gw'}"]`); other.appendChild($('sideOther'));
+  $('boardName').textContent = side === 'gw' ? 'Groundworks / CCTV' : 'Reactive helpdesk';
+  document.title = (side === 'gw' ? 'GW/CCTV' : 'Reactive') + ' · Office tasks';
+}
+function pickFilter() {
+  let saved = null; try { saved = localStorage.getItem(SK('mt-filter')) } catch (e) { }
+  const mine = (people.find(p => p.name.toLowerCase() === ((me && me.name) || '').toLowerCase()) || {}).name;
+  filter = saved !== null && (saved === 'all' || saved === '' || people.some(p => p.name === saved)) ? saved : (mine || 'all');
+}
+async function switchSide(s) {
+  if (s === side) return;
+  side = s; try { localStorage.setItem('mt-side', s) } catch (e) { }
+  history.replaceState(null, '', s === 'gw' ? '?side=gw' : location.pathname);
+  tasks = []; alerts = []; chat = []; lastJson = ''; toastSince = null; chatSince = null; expanded = null;
+  document.querySelectorAll('.drawer.on').forEach(d => d.classList.remove('on'));
+  paintSide(); render(); await refresh(); pickFilter(); render();
+}
+document.querySelector('.sides').addEventListener('click', e => { const b = e.target.closest('[data-side]'); if (b) switchSide(b.dataset.side) });
+paintSide();
 async function refresh() { try { apply(await api('state')); note('') } catch (e) { console.error('refresh', e && e.stack || e); if (e.message !== 'signed-out') note("Can't reach the board right now — retrying.") } }
 async function op(body) { try { apply(await api('op', { method: 'POST', body })); note('') } catch (e) { if (e.message !== 'signed-out') note(e.message) } }
 let tick = null;
@@ -99,7 +124,7 @@ async function enterApp() {
   await refresh(); if (!me) return;
   $('bellBtn').hidden = false; setupPush();
   if (filter === null) {
-    let saved = null; try { saved = localStorage.getItem('mt-filter') } catch (e) { }
+    let saved = null; try { saved = localStorage.getItem(SK('mt-filter')) } catch (e) { }
     const mine = (people.find(p => p.name.toLowerCase() === (me.name || '').toLowerCase()) || {}).name;
     filter = saved !== null && (saved === 'all' || saved === '' || people.some(p => p.name === saved)) ? saved : (mine || 'all');
     render();
@@ -255,7 +280,7 @@ $('addForm').addEventListener('submit', e => {
 });
 const savePeople = list => op({ op: 'people', people: list });
 document.addEventListener('click', e => {
-  const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; try { localStorage.setItem('mt-filter', filter) } catch (x) { } render(); return }
+  const fb = e.target.closest('[data-f]'); if (fb) { filter = fb.dataset.f; try { localStorage.setItem(SK('mt-filter'), filter) } catch (x) { } render(); return }
   const vb = e.target.closest('[data-view]'); if (vb) { view = vb.dataset.view; try { localStorage.setItem('mt-view', view) } catch (x) { } render(); return }
   if (e.target.closest('#teamBtn')) { $('teamDrawer').classList.add('on'); return }
   if (e.target.closest('#acctBtn')) { $('acctDrawer').classList.add('on'); if (me && me.admin) loadUsers(); return }
@@ -336,8 +361,8 @@ function toast(a) {
   el.innerHTML = `<small>${esc(head)}</small><b>${esc(a.title)}</b>${a.note ? `<small>${esc(String(a.note).slice(0, 120))}</small>` : ''}`;
   if (!el.onclick) el.onclick = () => el.remove(); $('toasts').appendChild(el); setTimeout(() => el.remove(), 12000);
 }
-const getChatSeen = () => { try { return +localStorage.getItem('mt-chat-seen') || 0 } catch (e) { return 0 } };
-const setChatSeen = () => { const mx = chat.reduce((m, c) => Math.max(m, c.at), Date.now()); try { localStorage.setItem('mt-chat-seen', String(mx)) } catch (e) { } renderChatBadge() };
+const getChatSeen = () => { try { return +localStorage.getItem(SK('mt-chat-seen')) || 0 } catch (e) { return 0 } };
+const setChatSeen = () => { const mx = chat.reduce((m, c) => Math.max(m, c.at), Date.now()); try { localStorage.setItem(SK('mt-chat-seen'), String(mx)) } catch (e) { } renderChatBadge() };
 function renderChatBadge() { const seen = getChatSeen(), n = chat.filter(c => c.at > seen && (!me || c.by !== me.id)).length; $('chatN').hidden = !n; $('chatN').textContent = n }
 function renderChat(scroll) {
   const box = $('chatList'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -409,7 +434,7 @@ $('pushTest').onclick = async () => {
   if (!pushOK() || Notification.permission !== 'granted') return turnOnPush();
   try { const d = await api('push-test', { method: 'POST' }); $('nStatus').textContent = d.devices ? 'Test sent — it should pop up in a few seconds.' : 'Not set up on this device yet.' } catch (e) { $('nStatus').textContent = e.message }
 };
-if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'refresh' && me) refresh() });
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (!me) return; if (e.data && e.data.side && e.data.side !== side) switchSide(e.data.side); else refresh() });
 
 /* ---------- start ---------- */
 (async () => {
