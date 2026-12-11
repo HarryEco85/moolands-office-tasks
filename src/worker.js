@@ -67,6 +67,12 @@ export class Board extends DurableObject {
         if (r) { const b = JSON.parse(r.v); for (const t of Object.values(b.tasks || {})) if (t.deadline && t.deadline < Date.now()) t.overdueSent = true; this.sql.exec("UPDATE kv SET v = ? WHERE k = 'board'", JSON.stringify(b)); }
         this.sql.exec("INSERT INTO kv (k, v) VALUES ('mig_overdue', '1')");
       }
+      if (!this.sql.exec("SELECT 1 FROM kv WHERE k = 'mig_gw_people'").toArray().length) {
+        const g = this.board("gw"), old = Object.fromEntries(g.people.map((p) => [p.name.toLowerCase(), p.color]));
+        g.people = [["Chris", "#2f5bd3"], ["Daniel", "#b7791f"], ["Shelby", "#8e3b8e"], ["Naomi", "#e0569b"]].map(([name, color]) => ({ name, color: old[name.toLowerCase()] || color }));
+        this.save(g, "gw");
+        this.sql.exec("INSERT INTO kv (k, v) VALUES ('mig_gw_people', '1')");
+      }
     });
   }
 
@@ -472,10 +478,10 @@ export class Board extends DurableObject {
           const { salt, hash } = await hashPw(pw);
           const nid = uid();
           this.sql.exec("INSERT INTO users (id, email, name, salt, hash, admin, created) VALUES (?, ?, ?, ?, ?, 0, ?)", nid, email, name, salt, hash, Date.now());
-          for (const sd of ["reactive", "gw"]) {
-            const b = this.board(sd);
-            if (!b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.push({ name, color: PAL[b.people.length % PAL.length] }); this.save(b, sd); }
-          }
+          // New logins join the Reactive team, unless they're already on the Groundworks/CCTV team
+          const onGw = this.board("gw").people.some((p) => p.name.toLowerCase() === name.toLowerCase());
+          const b = this.board();
+          if (!onGw && !b.people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { b.people.push({ name, color: PAL[b.people.length % PAL.length] }); this.save(b); }
           return json({ ok: true });
         }
         if (method === "POST" && id && parts[2] === "password") {
