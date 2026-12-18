@@ -271,7 +271,7 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 <aside class="drawer chatd" id="chatDrawer" aria-label="Team chat">
   <header><h3>Team chat</h3><button class="x" data-close>Close</button></header>
   <div class="body" id="chatList"><div class="empty">No messages yet. Say hello.</div></div>
-  <form class="chatin" id="chatForm" autocomplete="off"><textarea id="chatText" rows="1" maxlength="1000" placeholder="Message the office"></textarea><button class="go" type="submit">Send</button></form>
+  <form class="chatin" id="chatForm" autocomplete="off"><div class="atlist" id="atList" hidden role="listbox" aria-label="Mention someone"></div><textarea id="chatText" rows="1" maxlength="1000" placeholder="Message · type @ to mention"></textarea><button class="go" type="submit">Send</button></form>
 </aside>
 <style>
 .chatd .body{display:flex;flex-direction:column;gap:8px;padding:12px 14px;background:var(--soft)}
@@ -283,9 +283,17 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 .msg small b{color:var(--ink);font-weight:700}
 .msg .del{border:0;background:none;color:var(--mut);font-size:12px;padding:0 2px;margin-left:auto;cursor:pointer}
 .day{align-self:center;font-size:12px;color:var(--mut);font-weight:600;margin:6px 0}
-.chatin{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);background:var(--pan)}
+.chatin{position:relative;display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);background:var(--pan)}
 .chatin textarea{flex:1;min-height:44px;max-height:140px;resize:none;border:1px solid var(--line);background:var(--soft);border-radius:10px;padding:10px 12px;font-size:16px}
 .chatin .go{flex:none}
+.atlist{position:absolute;left:10px;right:10px;bottom:100%;margin-bottom:6px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.15);max-height:240px;overflow:auto;z-index:2;padding:4px}
+.atlist[hidden]{display:none}
+.atlist button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:9px 10px;border-radius:7px;font:inherit;font-size:15px;color:var(--ink);text-align:left;cursor:pointer}
+.atlist button.on,.atlist button:hover{background:#d7f8e5}
+.atlist i{width:10px;height:14px;border-radius:2px;flex:none}
+.msg .at{font-weight:700;color:#0b6b3a;background:#d7f8e5;border-radius:5px;padding:0 3px}
+.msg.me .at{background:#fff}
+.msg.atme{border:2px solid #f5b400;background:#fff8e1}
 </style>
 <aside class="drawer" id="alertDrawer" aria-label="Alerts">
   <header><h3>Alerts</h3><button class="x" data-close>Close</button></header>
@@ -376,5 +384,5 @@ h1{font-size:clamp(30px,4.5vw,46px);line-height:1.05;margin:0;letter-spacing:-.0
 </form></div>
 </div>
 
-<script type="module" src="/app.js?v=chat2"></script>
+<script type="module" src="/app.js?v=at1"></script>
 </body></html>

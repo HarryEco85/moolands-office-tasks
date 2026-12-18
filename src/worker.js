@@ -362,9 +362,18 @@ export class Board extends DurableObject {
         const text = str(body.text, 1000);
         if (!text) return json({ error: "Write a message first." }, 400);
         const list = this.chat(side);
-        const msg = { id: uid(), by: me.id, name: me.name, text, at: Date.now() };
+        const names = [...new Set([...this.board(side).people.map((p) => p.name), ...this.users().map((u) => u.name)].filter(Boolean))].sort((x, y) => y.length - x.length);
+        const low = text.toLowerCase(), mentions = [];
+        for (const n of names) {
+          const k = "@" + n.toLowerCase();
+          let i = low.indexOf(k);
+          while (i >= 0) { const nx = low[i + k.length]; if (!nx || !/[a-z0-9]/.test(nx)) { if (!mentions.some((m) => m.toLowerCase() === n.toLowerCase())) mentions.push(n); break; } i = low.indexOf(k, i + 1); }
+        }
+        const msg = { id: uid(), by: me.id, name: me.name, text, at: Date.now(), mentions };
         list.push(msg); this.saveChat(list, side);
-        this.queuePush(me.id, { title: pre + "💬 " + me.name, body: text.slice(0, 140), tag: "chat" });
+        const tagged = [...new Set(mentions.flatMap((n) => this.uidsForName(n)))].filter((u) => u !== me.id);
+        if (tagged.length) this.queuePushTo(tagged, me.id, { title: pre + "💬 " + me.name + " mentioned you", body: text.slice(0, 140), tag: "chat-at-" + msg.id });
+        this.queuePush(me.id, { title: pre + "💬 " + me.name, body: text.slice(0, 140), tag: "chat" }, tagged);
         return json(this.stateFor(me, side));
       }
       if (path === "chat-delete" && method === "POST") {

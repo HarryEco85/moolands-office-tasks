@@ -370,14 +370,47 @@ function renderChat(scroll) {
   box.innerHTML = chat.length ? chat.map(c => {
     const d = new Date(c.at), day = d.toDateString(), mine = me && c.by === me.id;
     const head = day !== last ? `<div class="day">${day === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</div>` : ''; last = day;
-    return head + `<div class="msg${mine ? ' me' : ''}"><small><b>${esc(mine ? 'You' : c.name)}</b>${esc(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}${mine || (me && me.admin) ? `<button class="del" data-cdel="${esc(c.id)}" aria-label="Delete message">✕</button>` : ''}</small>${esc(c.text)}</div>`
+    const atMe = !mine && me && (c.mentions || []).some(n => n.toLowerCase() === (me.name || '').toLowerCase());
+    return head + `<div class="msg${mine ? ' me' : ''}${atMe ? ' atme' : ''}"><small><b>${esc(mine ? 'You' : c.name)}</b>${esc(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}${mine || (me && me.admin) ? `<button class="del" data-cdel="${esc(c.id)}" aria-label="Delete message">✕</button>` : ''}</small>${atHtml(c)}</div>`
   }).join('') : '<div class="empty">No messages yet. Say hello.</div>';
   if (scroll || atBottom) box.scrollTop = box.scrollHeight;
 }
+const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function atHtml(c) {
+  let h = esc(c.text); const ns = (c.mentions || []).slice().sort((a, b) => b.length - a.length);
+  for (const n of ns) h = h.replace(new RegExp('@' + reEsc(esc(n)) + '(?![A-Za-z0-9])', 'gi'), m => `<span class="at">${m}</span>`);
+  return h;
+}
+const atNames = () => { const seen = new Set(), out = []; for (const p of people) { const k = p.name.toLowerCase(); if (!seen.has(k) && (!me || k !== (me.name || '').toLowerCase())) { seen.add(k); out.push(p) } } return out };
+let atSel = 0, atMatch = null;
+function atUpdate() {
+  const t = $('chatText'), pos = t.selectionStart, before = t.value.slice(0, pos), i = before.lastIndexOf('@');
+  atMatch = null;
+  if (i >= 0 && (i === 0 || /\s/.test(before[i - 1])) && !/\n/.test(before.slice(i))) {
+    const q = before.slice(i + 1).toLowerCase();
+    if (q.length <= 25) { const list = atNames().filter(p => p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(' ').some(w => w.startsWith(q))); if (list.length) atMatch = { start: i, end: pos, list } }
+  }
+  const box = $('atList');
+  if (!atMatch) { box.hidden = true; return }
+  atSel = Math.min(atSel, atMatch.list.length - 1);
+  box.innerHTML = atMatch.list.map((p, k) => `<button type="button" data-at="${k}" class="${k === atSel ? 'on' : ''}" role="option"><i style="background:${esc(p.color || '#888')}"></i>${esc(p.name)}</button>`).join('');
+  box.hidden = false;
+}
+function atPick(k) {
+  if (!atMatch) return; const p = atMatch.list[k]; if (!p) return;
+  const t = $('chatText'), v = t.value, ins = '@' + p.name + ' ';
+  t.value = v.slice(0, atMatch.start) + ins + v.slice(atMatch.end);
+  const c = atMatch.start + ins.length; t.focus(); t.setSelectionRange(c, c);
+  atMatch = null; $('atList').hidden = true; atSel = 0;
+}
+$('atList').addEventListener('mousedown', e => { const b = e.target.closest('[data-at]'); if (b) { e.preventDefault(); atPick(+b.dataset.at) } });
+$('chatText').addEventListener('keyup', e => { if (!['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) atUpdate() });
+$('chatText').addEventListener('click', atUpdate);
+$('chatText').addEventListener('blur', () => setTimeout(() => { $('atList').hidden = true }, 150));
 function chatNew() {
   const mx = chat.reduce((m, c) => Math.max(m, c.at), 0);
   const open = $('chatDrawer').classList.contains('on');
-  if (chatSince !== null && !open) chat.filter(c => c.at > chatSince && (!me || c.by !== me.id)).slice(-3).forEach(c => toast({ type: 'chat', name: c.name, title: c.text }));
+  if (chatSince !== null && !open) chat.filter(c => c.at > chatSince && (!me || c.by !== me.id)).slice(-3).forEach(c => toast({ type: 'chat', name: (me && (c.mentions || []).some(n => n.toLowerCase() === (me.name || '').toLowerCase())) ? c.name + ' mentioned you' : c.name, title: c.text }));
   chatSince = Math.max(chatSince || 0, mx);
   if (open) setChatSeen(); else renderChatBadge();
   renderChat(false);
@@ -387,7 +420,15 @@ $('chatForm').addEventListener('submit', async e => {
   $('chatText').value = ''; $('chatText').style.height = '';
   try { apply(await api('chat', { method: 'POST', body: { text } })); setChatSeen(); renderChat(true) } catch (x) { $('chatText').value = text; note(x.message) }
 });
-$('chatText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatForm').requestSubmit() } });
+$('chatText').addEventListener('keydown', e => {
+  if (atMatch && !$('atList').hidden) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); atSel = (atSel + 1) % atMatch.list.length; atUpdate(); return }
+    if (e.key === 'ArrowUp') { e.preventDefault(); atSel = (atSel - 1 + atMatch.list.length) % atMatch.list.length; atUpdate(); return }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); atPick(atSel); return }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('atList').hidden = true; atMatch = null; return }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatForm').requestSubmit() }
+});
 $('chatText').addEventListener('input', () => { const t = $('chatText'); t.style.height = ''; t.style.height = Math.min(t.scrollHeight, 140) + 'px' });
 function toastNew() {
   const mx = alerts.reduce((m, a) => Math.max(m, a.at || 0), 0);
